@@ -58,6 +58,10 @@ env_variables:
   NEWEBPAY_HASH_KEY: $_NEWEBPAY_HASH_KEY
   NEWEBPAY_HASH_IV: $_NEWEBPAY_HASH_IV
   NEWEBPAY_MODE: $_NEWEBPAY_MODE
+  # 手機推播 (Web Push): same key pair as production (see app.yaml).
+  VAPID_PUBLIC_KEY: $_VAPID_PUBLIC_KEY
+  VAPID_PRIVATE_KEY: $_VAPID_PRIVATE_KEY
+  VAPID_SUBJECT: "https://twogether.fun"
 
 automatic_scaling:
   min_instances: 0

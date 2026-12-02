@@ -27,6 +27,7 @@ const newebpay = require('../lib/newebpay');
 const receipts = require('../lib/receipts');
 const qaPool = require('../lib/qaPool');
 const { logInfo, logWarn, logError } = require('../lib/logger');
+const { mirrorToDevices } = require('../services/deviceNotify');
 const dedicatedSpaceRoutes = require('./dedicated-space');
 // Reusable read/write helpers for a dedicated therapist's view of a couple's
 // wall and 好好說話 (events) content. These modules don't require this one, so
@@ -746,6 +747,7 @@ router.post('/consultations/:id/messages', authenticateToken, [
            VALUES ($1, 'consultation_message', $2, $3, $4, 2)`,
           [uid, `${senderName} 在諮商室回覆了`, snippet, req.user.id]
         );
+        mirrorToDevices(db, uid, { title: `🧑‍⚕️ ${senderName} 在諮商室回覆了`, body: snippet, url: '/' });
       }
     } catch (notifyErr) {
       logWarn('Consultation message notification failed', { id: req.params.id, err: notifyErr.message });
@@ -1347,6 +1349,7 @@ async function insertNotification(userId, type, title, content, relatedUserId, p
   } catch (err) {
     logWarn('insertNotification failed', { type, err: err.message });
   }
+  mirrorToDevices(db, userId, { title: `🔔 ${title}`, body: content || '', url: '/' });
 }
 
 // Both partners of a couple (ids), for fan-out notifications.

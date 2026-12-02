@@ -14,7 +14,7 @@ const { authenticateToken } = require('../middleware/auth');
 const { logDbError, errorResponseBody } = require('../lib/db-errors');
 const { logInfo, logWarn } = require('../lib/logger');
 const emailService = require('../services/emailService');
-const lineService = require('../services/lineService');
+const { mirrorToDevices } = require('../services/deviceNotify');
 
 const router = express.Router();
 router.use(authenticateToken);
@@ -68,9 +68,15 @@ async function notifyReminder(userId, type, title, content) {
   } catch (err) {
     logWarn('relationship reminder notification failed', { err: err.message, type });
   }
-  // Mirror to LINE (no-ops unless linked + opted in). Reminder content is
-  // already full prose, so it rides along as-is.
-  lineService.pushToUserIfLinked(db, userId, `💗 Twogether｜${title}\n${content}\n👉 https://twogether.fun`);
+  // Mirror to LINE + 手機推播 (each no-ops unless opted in). Reminder content
+  // is already full prose, so it rides along as-is.
+  mirrorToDevices(db, userId, {
+    line: `💗 Twogether｜${title}\n${content}\n👉 https://twogether.fun`,
+    title: `💗 ${title}`,
+    body: content,
+    url: '/',
+    tag: `reminder-${type}`,
+  });
 }
 
 // Returns true if a reminder of this kind hasn't been sent within the cooldown,

@@ -14,6 +14,7 @@ const express = require('express');
 const { body, validationResult } = require('express-validator');
 const db = require('../database/db');
 const { logInfo, logWarn, logError } = require('../lib/logger');
+const { mirrorToDevices } = require('../services/deviceNotify');
 const eventsRoutes = require('./events');
 
 const router = express.Router({ mergeParams: true });
@@ -105,6 +106,7 @@ async function notifyParticipants(space, { title, content }) {
     } catch (err) {
       logWarn('dedicatedSpace.notify failed', { err: err.message });
     }
+    mirrorToDevices(db, uid, { title: `🧑‍⚕️ ${title}`, body: content || '', url: '/' });
   }
 }
 

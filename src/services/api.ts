@@ -7,6 +7,7 @@ import { startApiTimer, recordApiTiming } from '../utils/perf';
 import { clearQueryCache, invalidateQueries } from './queryCache';
 import { cachingAdapter, clearResponseCache } from './responseCache';
 import { tr, getLocale } from '../i18n/tr';
+import { unsubscribeThisDevice } from './webPush';
 
 // Opt a single request OUT of the global `billing:limit-reached` → paywall
 // redirect on a 429. For calls where the AI is an optional convenience rather
@@ -1671,6 +1672,20 @@ export const getTokenExpiry = (): number | null => {
 };
 
 // Enhanced API Client with error handling
+export interface PushDevice {
+  id: string;
+  endpoint: string;
+  platform: 'ios' | 'android' | 'desktop' | 'other';
+  createdAt: string;
+  lastSuccessAt: string | null;
+}
+
+export interface PushStatus {
+  configured: boolean;
+  publicKey: string | null;
+  devices: PushDevice[];
+}
+
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
   timeout: 15000,
@@ -2890,6 +2905,15 @@ class ApiService {
   }
 
   async logout(): Promise<void> {
+    // Stop 手機推播 to this device before the token goes: otherwise the next
+    // person to use this phone keeps getting the old account's notifications.
+    // Best-effort and short: logout must never hang on it.
+    try {
+      const endpoint = await unsubscribeThisDevice();
+      if (endpoint) await apiClient.post('/push/unsubscribe', { endpoint }, { timeout: 3000 });
+    } catch (error: unknown) {
+      console.warn('[push] unsubscribe on logout failed', error);
+    }
     clearAuthStorage();
     resetSessionExpiredGuard();
   }
@@ -3473,6 +3497,31 @@ class ApiService {
   async unlinkLine(): Promise<void> {
     await apiClient.post('/line/unlink');
     console.info('[LINE] unlinked');
+  }
+
+  // --- 手機推播 (Web Push) ---
+  async getPushStatus(): Promise<PushStatus> {
+    const res = await apiClient.get('/push/status');
+    return {
+      configured: !!res.data.configured,
+      publicKey: res.data.publicKey || null,
+      devices: Array.isArray(res.data.devices) ? res.data.devices : [],
+    };
+  }
+
+  async subscribePush(subscription: PushSubscriptionJSON, platform: string): Promise<void> {
+    await apiClient.post('/push/subscribe', { subscription, platform });
+    console.info('[push] subscribed', { platform });
+  }
+
+  async unsubscribePush(target: { endpoint?: string; id?: string }): Promise<void> {
+    await apiClient.post('/push/unsubscribe', target);
+    console.info('[push] unsubscribed');
+  }
+
+  async sendTestPush(): Promise<{ sent: number }> {
+    const res = await apiClient.post('/push/test');
+    return { sent: res.data.sent || 0 };
   }
 
   async updateUserBirthDate(birthDate: string | null): Promise<void> {

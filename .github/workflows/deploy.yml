@@ -310,6 +310,8 @@ jobs:
           _LINE_CHANNEL_ID: ${{ secrets.LINE_CHANNEL_ID }}
           _LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
           _LINE_OA_ADD_URL: ${{ vars.LINE_OA_ADD_URL }}
+          _VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          _VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           _NEWEBPAY_MERCHANT_ID: ${{ secrets.NEWEBPAY_MERCHANT_ID }}
           _NEWEBPAY_HASH_KEY: ${{ secrets.NEWEBPAY_HASH_KEY }}
           _NEWEBPAY_HASH_IV: ${{ secrets.NEWEBPAY_HASH_IV }}
@@ -485,6 +487,8 @@ jobs:
           _LINE_CHANNEL_ID: ${{ secrets.LINE_CHANNEL_ID }}
           _LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
           _LINE_OA_ADD_URL: ${{ vars.LINE_OA_ADD_URL }}
+          _VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          _VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           _NEWEBPAY_MERCHANT_ID: ${{ secrets.NEWEBPAY_MERCHANT_ID }}
           _NEWEBPAY_HASH_KEY: ${{ secrets.NEWEBPAY_HASH_KEY }}
           _NEWEBPAY_HASH_IV: ${{ secrets.NEWEBPAY_HASH_IV }}

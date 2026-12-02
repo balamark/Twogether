@@ -14,6 +14,7 @@
 
 const db = require('../database/db');
 const lineService = require('./lineService');
+const { mirrorToDevices } = require('./deviceNotify');
 const emailService = require('./emailService');
 const { logInfo, logWarn } = require('../lib/logger');
 
@@ -136,12 +137,13 @@ async function notifyPartnerAction({ actorId, type, content = null, priority, ta
       logWarn('partner_notification.insert_failed', { type, err: err.message });
     }
 
-    // 2) LINE mirror (no-ops unless partner linked + opted in).
-    lineService.pushToUserIfLinked(
-      db,
-      partnerId,
-      `${entry.emoji} Twogether｜${actorNickname}${entry.verb}\n「${lineService.excerpt(body)}」\n👉 https://twogether.fun`
-    );
+    // 2) LINE + 手機推播 mirrors (each no-ops unless the partner opted in).
+    mirrorToDevices(db, partnerId, {
+      line: `${entry.emoji} Twogether｜${actorNickname}${entry.verb}\n「${lineService.excerpt(body)}」\n👉 https://twogether.fun`,
+      title,
+      body,
+      url: '/',
+    });
 
     // 3) Email mirror (best-effort, honors per-user opt-out).
     try {

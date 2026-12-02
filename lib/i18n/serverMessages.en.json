@@ -1209,7 +1209,19 @@
 "第 5 幕的 lines 必須是陣列。": "Act 5's lines must be an array.",
 "第 6 幕的 lines 必須是陣列。": "Act 6's lines must be an array.",
 "第 7 幕的 lines 必須是陣列。": "Act 7's lines must be an array.",
-"第 8 幕的 lines 必須是陣列。": "Act 8's lines must be an array."
+"第 8 幕的 lines 必須是陣列。": "Act 8's lines must be an array.",
+"手機推播尚未開放，請先使用 LINE 或 Email 通知": "Push notifications aren't available yet. Use LINE or email notifications for now.",
+"這台裝置回傳的推播資料不完整，請重新整理後再開啟一次": "This device sent incomplete push details. Refresh the page and turn it on again.",
+"這個瀏覽器的推播服務目前不支援，請改用 Safari、Chrome 或 Firefox": "This browser's push service isn't supported yet. Try Safari, Chrome or Firefox.",
+"這台裝置已開啟推播通知": "Push notifications are on for this device",
+"找不到要關閉的裝置，請重新整理後再試": "Couldn't find the device to turn off. Refresh the page and try again.",
+"已關閉這台裝置的推播通知": "Push notifications are off for this device",
+"無法關閉推播通知，請稍後再試": "Couldn't turn off push notifications. Please try again in a moment.",
+"無法開啟推播通知，請稍後再試": "Couldn't turn on push notifications. Please try again in a moment.",
+"無法取得手機推播狀態，請重新整理再試一次": "Couldn't load the push notification status. Refresh and try again.",
+"目前沒有可以送達的裝置，請在這台裝置重新開啟推播通知": "No device could receive it. Turn push notifications on again on this device.",
+"測試通知已送出，請查看你的裝置": "Test notification sent. Check your device.",
+"測試通知送出失敗，請稍後再試": "Couldn't send the test notification. Please try again in a moment."
 },
 "patterns": [
 [
@@ -2203,6 +2215,10 @@
 [
 "找不到作者帳號（{0}）。請確認這個帳號已經在這個環境註冊。",
 "No author account ({0}) was found. Register that account in this environment first."
+],
+[
+"最多可在 {0} 台裝置開啟推播，請先在舊裝置關閉推播後再試",
+"Push can be on for up to {0} devices. Turn it off on an old device first, then try again."
 ]
 ]
 }

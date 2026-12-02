@@ -6,6 +6,7 @@ const db = require('../database/db');
 const { authenticateToken } = require('../middleware/auth');
 const emailService = require('../services/emailService');
 const lineService = require('../services/lineService');
+const { mirrorToDevices } = require('../services/deviceNotify');
 const characterMappingService = require('../services/characterMappingService');
 const llmService = require('../services/llmService');
 const { getCoupleIdForUser, checkLimit } = require('../lib/entitlements');
@@ -308,7 +309,15 @@ router.post('/', [
       linkedPlans.length ? `想討論的方案：${linkedPlans.map((p) => `《${p.title}》`).join('')}` : null,
       '👉 https://twogether.fun',
     ].filter(Boolean).join('\n');
-    lineService.pushToUserIfLinked(db, partnerId, lineInvitePush);
+    mirrorToDevices(db, partnerId, {
+      line: lineInvitePush,
+      title: `💌 ${req.user.nickname || '你的伴侶'} 傳來親密邀請`,
+      body: [
+        `${INTIMACY_TYPE_LABELS[request_type] || request_type}${script_title ? `・劇本《${script_title}》` : ''}`,
+        message ? `「${message}」` : null,
+      ].filter(Boolean).join('\n'),
+      url: '/',
+    });
 
     // Send email notification to partner — honors the partner's "Email 通知"
     // switch (the in-app notification above is sent regardless). Not awaited:
@@ -768,6 +777,9 @@ router.post('/send-nudge-message', [
     } catch (notificationError) {
       logWarn('Failed to create intimacy nudge notification', { err: notificationError.message });
     }
+    // 手機推播 only — this path never mirrored to LINE, and the nudge already
+    // has its own email.
+    mirrorToDevices(db, partnerId, { title: '💗 Twogether 溫柔提醒', body: message, url: '/' });
 
     // Email: neutral 貼心提醒 framing (best-effort, honors the partner's switch).
     let emailedPartner = false;
@@ -1222,7 +1234,15 @@ router.put('/:id/respond', [
       alternative_content ? `替代方案：${lineService.excerpt(alternative_content, 150)}` : null,
       '👉 https://twogether.fun',
     ].filter(Boolean).join('\n');
-    lineService.pushToUserIfLinked(db, request.sender_id, lineResponsePush);
+    mirrorToDevices(db, request.sender_id, {
+      line: lineResponsePush,
+      title: `💌 對方${respLabel}`,
+      body: [
+        response_message ? `「${response_message}」` : null,
+        alternative_content ? `替代方案：${alternative_content}` : null,
+      ].filter(Boolean).join('\n') || '打開 App 看看',
+      url: '/',
+    });
 
     // Fire-and-forget email to the original sender. Honors per-user opt-out.
     // Not awaited so the 接受/婉拒 tap doesn't wait on SMTP (playbook §R7).

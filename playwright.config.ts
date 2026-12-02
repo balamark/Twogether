@@ -110,6 +110,12 @@ export default defineConfig({
         // that only lives in GitHub secrets → prod. Outbound push/reply no-op.
         LINE_CHANNEL_ID: 'test-line-channel',
         LINE_CHANNEL_SECRET: 'test-line-secret',
+        // Throwaway VAPID pair for 手機推播 so routes/push.js is configured
+        // (tests/push-notifications.spec.ts). Generated for tests only — the
+        // real pair lives in GitHub secrets → app.yaml.
+        VAPID_PUBLIC_KEY: 'BBTbKncrTyAnT7OFT991zyrpuB8czRlT6Pa8juohUi6h330U3L4SvtXMA6i8C4QALm3m6EqRq294M2LnFAnpAcE',
+        VAPID_PRIVATE_KEY: 'GlenyJc8Yqz5my3nHWUsT3LY3dWvAcbwQnM_kolC1S4',
+        VAPID_SUBJECT: 'https://twogether.fun',
         // Dummy 藍新金流 creds, same idea as the LINE ones: isConfigured()=true
         // so /billing/checkout builds a real MPG payload, and receipt-issuance
         // .spec.ts signs callbacks with this very key (tests/helpers/newebpay).

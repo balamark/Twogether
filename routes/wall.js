@@ -5,6 +5,7 @@ const { authenticateToken } = require('../middleware/auth');
 const { logDbError, errorResponseBody } = require('../lib/db-errors');
 const emailService = require('../services/emailService');
 const lineService = require('../services/lineService');
+const { mirrorToDevices } = require('../services/deviceNotify');
 const { logInfo, logWarn, logError } = require('../lib/logger');
 const llmService = require('../services/llmService');
 const { checkLimit } = require('../lib/entitlements');
@@ -190,11 +191,12 @@ async function notifyPartner(partnerId, type, title, content, relatedUserId, opt
 
   // Mirror to LINE (no-ops unless the partner linked + opted in). Carry the
   // full post/reply text (excerpted) so the push alone tells the story.
-  lineService.pushToUserIfLinked(
-    db,
-    partnerId,
-    `💌 Twogether｜${title}\n「${lineService.excerpt(content)}」\n👉 https://twogether.fun`
-  );
+  mirrorToDevices(db, partnerId, {
+    line: `💌 Twogether｜${title}\n「${lineService.excerpt(content)}」\n👉 https://twogether.fun`,
+    title: `💌 ${title}`,
+    body: content,
+    url: '/',
+  });
 
   // Fire-and-forget email to the partner. Honors per-user opt-out. Not
   // awaited: callers await notifyPartner before responding, and an SMTP send
@@ -242,11 +244,12 @@ async function notifyReaction(authorId, reactorId, reactionKey, postId) {
     logWarn('Failed to create reaction notification', { err: err.message });
   }
 
-  lineService.pushToUserIfLinked(
-    db,
-    authorId,
-    `💌 Twogether｜${title}\n「${content}」\n👉 https://twogether.fun`
-  );
+  mirrorToDevices(db, authorId, {
+    line: `💌 Twogether｜${title}\n「${content}」\n👉 https://twogether.fun`,
+    title: `💌 ${title}`,
+    body: content,
+    url: '/',
+  });
 }
 
 // Digest the raw read rows for one post into "has the partner seen this?".

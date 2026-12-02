@@ -10,6 +10,7 @@ const { authenticateToken, optionalAuth } = require('../middleware/auth');
 const llmService = require('../services/llmService');
 const { checkLimit } = require('../lib/entitlements');
 const { logInfo, logWarn, logError } = require('../lib/logger');
+const { mirrorToDevices } = require('../services/deviceNotify');
 const {
   countTodayAiUsage,
   resolveAiLimit,
@@ -716,6 +717,12 @@ router.post(
         } catch (notifyErr) {
           logWarn('Story comment notification failed', { storyId: story.id, err: notifyErr.message });
         }
+        // 手機推播 only (story comments never mirrored to LINE).
+        mirrorToDevices(db, story.author_id, {
+          title: '💬 你的故事收到新留言',
+          body: `「${story.title.slice(0, 40)}」：${comment.body}`,
+          url: '/',
+        });
       }
 
       const me = await db.query(
