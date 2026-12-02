@@ -3,6 +3,7 @@ import { User, Users, CheckCircle, Trash2 } from 'lucide-react';
 import { apiService, type CycleRecord } from '../services/api';
 import { AiCompanionList } from './AiCompanionPicker';
 import LineNotificationSettings from './LineNotificationSettings';
+import PushNotificationSettings from './PushNotificationSettings';
 import LoveBankRatesSettings from './LoveBankRatesSettings';
 import { PairingInviteShare } from './PairingInviteShare';
 import { resolveCompanion } from '../utils/aiCompanions';
@@ -1031,6 +1032,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* AI Companion (諮商師) Selection */}
       <LineNotificationSettings showNotification={showNotification} />
+      <PushNotificationSettings showNotification={showNotification} />
 
       <div className="bg-white rounded-2xl shadow-lg p-4 sm:p-6" data-testid="settings-ai-companion">
         <h3 className="text-lg font-bold text-gray-800 mb-1">{tr('AI 諮商師', 'AI counselor')}</h3>

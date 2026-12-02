@@ -52,6 +52,7 @@ import StoriesView from './components/StoriesView';
 import PlaybooksView from './components/playbooks/PlaybooksView';
 import { isPlaybooksPath, slugFromLocation } from './components/playbooks/playbookShared';
 import { resolveCompanion } from './utils/aiCompanions';
+import { currentSubscription, notificationPermission, pushPlatform } from './services/webPush';
 import { apiService, getTokenExpiry, clearAuthStorage } from './services/api';
 import { clearQueryCache } from './services/queryCache';
 import { clearResponseCache } from './services/responseCache';
@@ -955,6 +956,22 @@ const LoveTimeApp = () => {
       setCurrentView('roleplay');
     }
   }, [authState.isAuthenticated, setCurrentView]);
+
+  // 手機推播: re-send this device's existing push subscription after login so
+  // it follows whoever is signed in on this phone and picks up endpoints the
+  // browser rotated. Silent and background — the Settings card owns errors.
+  useEffect(() => {
+    if (!authState.isAuthenticated || authState.isGuest) return;
+    if (notificationPermission() !== 'granted') return;
+    let alive = true;
+    currentSubscription().then((sub) => {
+      if (!alive || !sub) return;
+      apiService.subscribePush(sub.toJSON(), pushPlatform()).catch((err) => {
+        console.warn('[push] resync failed', err);
+      });
+    });
+    return () => { alive = false; };
+  }, [authState.isAuthenticated, authState.isGuest]);
 
   // ?event=<id> deep link (the 說開一件事 share button / LINE pushes): stash it
   // so it survives a login detour, then open that exact thread once the user

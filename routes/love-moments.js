@@ -7,6 +7,7 @@ const { logInfo, logWarn, logError } = require('../lib/logger');
 const { logDbError, errorResponseBody } = require('../lib/db-errors');
 const { notifyPartnerAction, getPartnerId } = require('../services/notificationService');
 const lineService = require('../services/lineService');
+const { mirrorToDevices } = require('../services/deviceNotify');
 const llmService = require('../services/llmService');
 const { resolveAiLimit, countTodayAiUsage, recordAiUsage } = require('../lib/aiUsage');
 const { checkLimit, getCoupleIdForUser } = require('../lib/entitlements');
@@ -94,11 +95,12 @@ async function notifyResponse(actorId, actorNickname, next, momentId) {
       [partnerId, 'love_moment_response', title, content, actorId, 1, momentId ? String(momentId) : null]
     );
 
-    lineService.pushToUserIfLinked(
-      db,
-      partnerId,
-      `💌 Twogether｜${title}\n「${content}」\n👉 https://twogether.fun`
-    );
+    mirrorToDevices(db, partnerId, {
+      line: `💌 Twogether｜${title}\n「${content}」\n👉 https://twogether.fun`,
+      title: `💌 ${title}`,
+      body: content,
+      url: '/',
+    });
   } catch (err) {
     logWarn('Failed to notify love moment response', { err: err.message });
   }
@@ -588,7 +590,12 @@ router.put('/:id/checkin', async (req, res) => {
            VALUES ($1, 'love_moment_checkin_answered', $2, $3, $4, 1, $5)`,
           [recorderId, title, content, userId, String(momentId)]
         );
-        lineService.pushToUserIfLinked(db, recorderId, `💗 Twogether｜${title}\n打開 App 看看 TA 最喜歡哪裡 👉 https://twogether.fun`);
+        mirrorToDevices(db, recorderId, {
+          line: `💗 Twogether｜${title}\n打開 App 看看 TA 最喜歡哪裡 👉 https://twogether.fun`,
+          title: `💗 ${title}`,
+          body: content,
+          url: '/',
+        });
       } catch (err) {
         logWarn('love_moment.checkin.notify_recorder_failed', { moment_id: momentId, err: err.message });
       }

@@ -206,6 +206,9 @@ export const ROUTES: GuestRoute[] = [
   { method: 'get', re: P('/ai-usage/today'), handler: async ({ db }) => ok({ usage: await fetchGuestAiUsage(db) }) },
   { method: 'get', re: P('/line/status'), handler: () => ok({ linked: false }) },
   { method: 'any', re: /^\/(line|email)\//, handler: () => blocked() },
+  // 手機推播: the card shows its sign-up gate for guests; nothing is subscribed.
+  { method: 'get', re: P('/push/status'), handler: () => ok({ configured: true, publicKey: null, devices: [] }) },
+  { method: 'any', re: /^\/push\//, handler: () => blocked() },
   { method: 'post', re: /^\/(couples|pairing-requests)\//, handler: () => blocked() },
   { method: 'put', re: P('/couples/nicknames'), handler: ({ db, body }) => {
     const c = db.couple as Row;

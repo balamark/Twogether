@@ -45,6 +45,7 @@ const playbookRoutes = require('./routes/playbooks');
 const playbookPages = require('./lib/playbooks/render');
 const pollRoutes = require('./routes/polls');
 const lineRoutes = require('./routes/line');
+const pushRoutes = require('./routes/push');
 const scriptFavoritesRoutes = require('./routes/script-favorites');
 const marketplaceRoutes = require('./routes/marketplace');
 const marketplaceBotRoutes = require('./routes/marketplace-bot');
@@ -250,6 +251,7 @@ app.use('/api/admin/polls', adminAuth, pollRoutes.adminRouter);
 // LINE webhook (unauthenticated, signature-verified) + authed link/settings.
 app.post('/api/line/webhook', lineRoutes.webhookHandler);
 app.use('/api/line', lineRoutes.router);
+app.use('/api/push', pushRoutes.router);
 app.use('/api/script-favorites', scriptFavoritesRoutes);
 app.use('/api/marketplace', marketplaceRoutes);
 // Server-to-server marketplace upload. Own API key, not a user JWT — mounted

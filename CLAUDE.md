@@ -116,6 +116,16 @@ change — don't ship the happy path alone.
   `lib/logger` (structured `logInfo`/`logWarn`/`logError`) so Cloud Logging shows
   the feature being used, not just when it errors.
 
+## Notifications reach devices through one call (every new notification)
+
+After writing a `notifications` row, call
+`mirrorToDevices(db, userId, { line, title, body, url })`
+(`services/deviceNotify.js`). It sends the LINE mirror and the 手機推播
+(Web Push, `services/webPushService.js`), each gated by the user's own
+opt-in. Never call `lineService.pushToUserIfLinked` directly, or the phone push
+silently goes missing. iOS only delivers to a Home Screen web app, so keep
+`public/manifest.webmanifest` and `public/sw.js` served from the site root.
+
 ## AI requests need the AI timeout (every AI-calling endpoint)
 
 Any client call that triggers an LLM generation MUST pass `{ timeout: AI_TIMEOUT }`

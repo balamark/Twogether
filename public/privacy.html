@@ -148,8 +148,8 @@
           <span class="en">Twogether is a couples practice tool that brings counseling into everyday life. What you write here is often the most private part of your life, so this page explains, in plain language, exactly how we handle it.</span>
         </p>
         <p class="meta">
-          <span class="zh" lang="zh-Hant">生效日期：2026 年 11 月 23 日</span>
-          <span class="en">Effective: November 23, 2026</span>
+          <span class="zh" lang="zh-Hant">生效日期：2026 年 12 月 2 日</span>
+          <span class="en">Effective: December 2, 2026</span>
         </p>
       </div>
 
@@ -226,8 +226,8 @@
             <span class="en"><strong>Payment data</strong>: orders, plan, amount, payment method, the payment provider's transaction number, and any receipt title or tax ID you enter. <strong>Your card number never passes through or is stored by Twogether</strong>; ECPay or NewebPay handles it end to end.</span>
           </li>
           <li>
-            <span class="zh" lang="zh-Hant"><strong>通知設定</strong>：Email 通知偏好；若你綁定 LINE 通知，會存你的 LINE 使用者 ID。</span>
-            <span class="en"><strong>Notifications</strong>: your email notification preferences, and your LINE user ID if you connect LINE notifications.</span>
+            <span class="zh" lang="zh-Hant"><strong>通知設定</strong>：Email 通知偏好；若你綁定 LINE 通知，會存你的 LINE 使用者 ID；若你在某台裝置開啟手機推播，會存該裝置的推播位址與加密金鑰，以及裝置類型（iPhone、Android 或電腦）。</span>
+            <span class="en"><strong>Notifications</strong>: your email notification preferences, your LINE user ID if you connect LINE notifications, and, for each device where you turn on push notifications, that device's push address, encryption keys and device type (iPhone, Android or computer).</span>
           </li>
           <li>
             <span class="zh" lang="zh-Hant"><strong>內容顯示偏好</strong>：你是否選擇在創作市集顯示 18+ 角色劇本。預設為不顯示。</span>
@@ -352,6 +352,7 @@
               <tr><td>Anthropic</td><td><span class="zh" lang="zh-Hant">AI 功能（見第 6 段）</span><span class="en">AI features (see section 6)</span></td></tr>
               <tr><td>Resend</td><td><span class="zh" lang="zh-Hant">寄送通知信、密碼重設信與電子收據</span><span class="en">Notification, password-reset and receipt emails</span></td></tr>
               <tr><td>LINE</td><td><span class="zh" lang="zh-Hant">LINE 通知（僅限你自行綁定時）</span><span class="en">LINE notifications (only if you connect LINE)</span></td></tr>
+              <tr><td><span class="zh" lang="zh-Hant">Apple、Google、Mozilla、Microsoft 的推播服務</span><span class="en">Apple, Google, Mozilla and Microsoft push services</span></td><td><span class="zh" lang="zh-Hant">手機推播（僅限你在該裝置開啟時）。通知內容在送出前已加密，只有你的裝置能解開，推播服務看不到內容。</span><span class="en">Push notifications (only on devices where you turn them on). Each notification is encrypted before it leaves us so only your device can read it; the push service can't see the content.</span></td></tr>
               <tr><td><span class="zh" lang="zh-Hant">綠界 ECPay、藍新金流 NewebPay</span><span class="en">ECPay, NewebPay</span></td><td><span class="zh" lang="zh-Hant">處理付款（信用卡資料只存在金流端）</span><span class="en">Payment processing (card data stays with them)</span></td></tr>
             </tbody>
           </table>
@@ -390,16 +391,16 @@
         </p>
         <p><a class="btn" href="mailto:{{SUPPORT_EMAIL}}?subject=Privacy%20request" data-testid="privacy-request-email">{{SUPPORT_EMAIL}}</a></p>
         <p>
-          <span class="zh" lang="zh-Hant">Email 通知可以從每封信底部的連結退訂，LINE 通知可以在 App 設定中解除綁定。</span>
-          <span class="en">You can unsubscribe from emails with the link at the bottom of each one, and disconnect LINE notifications in the app's settings.</span>
+          <span class="zh" lang="zh-Hant">Email 通知可以從每封信底部的連結退訂，LINE 通知可以在 App 設定中解除綁定，手機推播可以在 App 設定中逐台關閉（登出時也會自動關閉該裝置的推播）。</span>
+          <span class="en">You can unsubscribe from emails with the link at the bottom of each one, disconnect LINE notifications in the app's settings, and turn off push notifications per device in settings (logging out also turns them off on that device).</span>
         </p>
       </section>
 
       <section>
         <h2 id="storage"><span class="zh" lang="zh-Hant">10. 瀏覽器儲存與 Cookie</span><span class="en">10. Browser storage and cookies</span></h2>
         <p>
-          <span class="zh" lang="zh-Hant">我們只用瀏覽器的本機儲存空間來記住你的登入狀態、語言選擇與介面偏好，以及訪客模式的範例資料（只存在該分頁）。我們不使用廣告 Cookie，也不使用第三方追蹤或分析工具。</span>
-          <span class="en">We use your browser's local storage only to remember your sign-in, language and interface preferences, plus guest-mode sample data (kept only in that tab). We don't use advertising cookies or any third-party tracking or analytics tools.</span>
+          <span class="zh" lang="zh-Hant">我們只用瀏覽器的本機儲存空間來記住你的登入狀態、語言選擇與介面偏好，以及訪客模式的範例資料（只存在該分頁）。網站會註冊一個只負責接收手機推播的 Service Worker，它不快取也不讀取你瀏覽的內容。我們不使用廣告 Cookie，也不使用第三方追蹤或分析工具。</span>
+          <span class="en">We use your browser's local storage only to remember your sign-in, language and interface preferences, plus guest-mode sample data (kept only in that tab). The site registers a service worker that only receives push notifications; it doesn't cache or read what you browse. We don't use advertising cookies or any third-party tracking or analytics tools.</span>
         </p>
       </section>
 

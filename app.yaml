@@ -62,6 +62,14 @@ env_variables:
   LINE_CHANNEL_SECRET: $_LINE_CHANNEL_SECRET
   # The official account's "add friend" deep link, shown in Settings.
   LINE_OA_ADD_URL: $_LINE_OA_ADD_URL
+  # 手機推播 (Web Push, services/webPushService.js). Generate the pair once
+  # with `npx web-push generate-vapid-keys` and store both as GitHub secrets;
+  # rotating them invalidates every existing device subscription. Unset → the
+  # Settings card hides and pushes no-op. Subject is the public contact Apple
+  # and Google see on our push requests.
+  VAPID_PUBLIC_KEY: $_VAPID_PUBLIC_KEY
+  VAPID_PRIVATE_KEY: $_VAPID_PRIVATE_KEY
+  VAPID_SUBJECT: "https://twogether.fun"
   # NewebPay 藍新 MPG. lib/newebpay.isConfigured() needs all three; missing →
   # checkout returns 503 NEWEBPAY_UNAVAILABLE. MODE: stage|production.
   NEWEBPAY_MERCHANT_ID: $_NEWEBPAY_MERCHANT_ID
