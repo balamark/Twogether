@@ -76,6 +76,9 @@ adds a fragment file in `changelog/`; CI compiles them into the block below —
 see `CLAUDE.md`.)
 
 <!-- changelog:begin (generated from changelog/*.md — edit those, not this) -->
+### 2026-12-02
+- **手機推播（支援 iPhone）**: 另一半回覆、傳來邀請或提醒時，直接跳出手機通知，不必再靠 LINE。iPhone 把 Twogether「加入主畫面」後就能開啟（iOS 16.4 以上），Android 和電腦瀏覽器直接開；到「設定 → 手機推播」照步驟操作，每台裝置可以分開開關，登出時也會自動關閉。
+
 ### 2026-11-24
 - **底部導覽列，單手就能切換**: 手機上「今天、對話、我們、成長」移到畫面最下方固定顯示，上方只留 logo、通知和個人選單，內容一打開就看得到。
 - **對話選單收成一個下拉**: 說開一件事、角色扮演、專業諮商師改從頁首「對話 / 目前位置 ⌄」切換；在對話裡再點一次底部「對話」也能叫出選單，畫面少一整排按鈕。
