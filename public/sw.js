@@ -16,9 +16,10 @@ self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
-});
+// No clients.claim(): pushes reach the registration whether or not a page is
+// controlled, and notificationclick looks at uncontrolled windows too. Taking
+// control of open pages buys nothing and, in WebKit, moves their requests
+// under the worker (which also bypasses Playwright's page.route mocks).
 
 self.addEventListener('push', (event) => {
   let data = {};

@@ -74,7 +74,10 @@ export default defineConfig({
       // worth the CI minutes, hence the testMatch — keep this list to the specs
       // that actually assert mobile-Safari-specific behaviour.
       name: 'Mobile Safari',
-      use: { ...devices['iPhone 13'] },
+      // public/sw.js registers on every page. These specs mock the API with
+      // page.route, which WebKit stops intercepting for a worker-controlled
+      // page, so keep workers out of this project (Playwright's own advice).
+      use: { ...devices['iPhone 13'], serviceWorkers: 'block' },
       testMatch: /(wall-media-ui|wall-media-edit-ui|mobile-tap-ergonomics|destructive-action-guards)\.spec\.ts/,
     },
   ],
