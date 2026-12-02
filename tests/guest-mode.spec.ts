@@ -135,8 +135,19 @@ test.describe('guest mode', () => {
       .love_moments.find((m: { id: string }) => m.id === 'gm-1').my_checkin, DB_KEY);
     await expect.poll(saved).toMatchObject({ satisfaction: 5, liked: ['foreplay'], timing: 'perfect' });
 
-    // Stats follow the calendar's month.
+    // Stats follow the calendar's month. The rated moment is seeded 2 days
+    // ago, so on the 1st–2nd of a month it sits in the previous month: open
+    // that month first, or the stats correctly show「—」for this one.
     const stats = page.getByTestId('intimacy-month-stats');
+    const momentMonth = await page.evaluate((k) => {
+      const d = new Date(JSON.parse(sessionStorage.getItem(k) || '{}')
+        .love_moments.find((m: { id: string }) => m.id === 'gm-1').moment_date);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }, DB_KEY);
+    if ((await stats.getAttribute('data-month')) !== momentMonth) {
+      await page.getByTitle('上一個月').click();
+      await expect(stats).toHaveAttribute('data-month', momentMonth);
+    }
     await expect(page.getByTestId('stat-satisfaction')).not.toContainText('—');
     const month = await stats.getAttribute('data-month');
     await page.getByTitle('上一個月').click();
