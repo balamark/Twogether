@@ -8,6 +8,7 @@ import AppreciationPromptView from './components/AppreciationPromptView';
 import DailyLoveView from './components/DailyLoveView';
 import GrowView from './components/GrowView';
 import TalkSwitcher from './components/TalkSwitcher';
+import UsSwitcher from './components/UsSwitcher';
 import ActivityView from './components/ActivityView';
 import UpgradeView, { BillingResultView } from './components/UpgradeView';
 import PremiumExpiryBanner from './components/PremiumExpiryBanner';
@@ -1103,8 +1104,12 @@ const LoveTimeApp = () => {
   useScrollLock(showDeleteConfirm && !!deletingRecord);
   useScrollLock(!!dayPickerDate);
 
-  // Re-tapping the active 對話 tab opens the TalkSwitcher's destination menu.
-  const [talkMenuSignal, setTalkMenuSignal] = useState(0);
+  // Bottom-tab taps that open a section's destination menu: re-tapping the
+  // active 對話 tab opens the TalkSwitcher; any tap on 我們 opens the UsSwitcher.
+  const [talkMenuRequest, setTalkMenuRequest] = useState(false);
+  const [usMenuRequest, setUsMenuRequest] = useState(false);
+  const consumeTalkMenuRequest = useCallback(() => setTalkMenuRequest(false), []);
+  const consumeUsMenuRequest = useCallback(() => setUsMenuRequest(false), []);
 
   // Authentication functions
   const generatePartnerCode = () => {
@@ -2736,7 +2741,10 @@ const LoveTimeApp = () => {
       // that used to BE this tab now lives one tap down at 'calendar' / 'record'.
       case 'us':
         return (
-          <UsView onNavigate={setCurrentView} />
+          <div>
+            <UsSwitcher current="us" onNavigate={setCurrentView} openRequest={usMenuRequest} onOpenRequestConsumed={consumeUsMenuRequest} />
+            <UsView onNavigate={setCurrentView} />
+          </div>
         );
       case 'rediscover':
         return (
@@ -2781,6 +2789,7 @@ const LoveTimeApp = () => {
       case 'calendar':
         return (
           <div className="space-y-4">
+          <UsSwitcher current="calendar" onNavigate={setCurrentView} openRequest={usMenuRequest} onOpenRequestConsumed={consumeUsMenuRequest} />
           <CalendarView
             selectedDate={selectedDate}
             setSelectedDate={setSelectedDate}
@@ -2857,7 +2866,7 @@ const LoveTimeApp = () => {
       case 'events':
         return (
           <div>
-            <TalkSwitcher current="events" onNavigate={setCurrentView} openSignal={talkMenuSignal} />
+            <TalkSwitcher current="events" onNavigate={setCurrentView} openRequest={talkMenuRequest} onOpenRequestConsumed={consumeTalkMenuRequest} />
             <EventsView
               authState={authState}
               showNotification={showNotification}
@@ -2896,7 +2905,7 @@ const LoveTimeApp = () => {
       // active chip keeps you oriented either way.)
       case 'roleplay': return (
         <div>
-          <TalkSwitcher current="roleplay" onNavigate={setCurrentView} openSignal={talkMenuSignal} />
+          <TalkSwitcher current="roleplay" onNavigate={setCurrentView} openRequest={talkMenuRequest} onOpenRequestConsumed={consumeTalkMenuRequest} />
           <RoleplayView
             defaultRoleplayScripts={defaultRoleplayScripts}
             customScripts={customScripts}
@@ -2936,10 +2945,11 @@ const LoveTimeApp = () => {
           showNotification={showNotification}
         />
       );
-      // 我們的牆 is reached from the card on 我們 (and the profile menu), so it
-      // belongs to the 我們 family and carries no 對話 switcher.
+      // 我們的牆 is reached from the 我們 switcher (and the profile menu), so it
+      // belongs to the 我們 family and carries the 我們 switcher, not 對話's.
       case 'wall': return (
         <div>
+          <UsSwitcher current="wall" onNavigate={setCurrentView} openRequest={usMenuRequest} onOpenRequestConsumed={consumeUsMenuRequest} />
           <WallView
             authState={authState}
             nicknames={nicknames}
@@ -3010,7 +3020,7 @@ const LoveTimeApp = () => {
       />;
       case 'therapists': return (
         <div>
-          <TalkSwitcher current="therapists" onNavigate={setCurrentView} openSignal={talkMenuSignal} />
+          <TalkSwitcher current="therapists" onNavigate={setCurrentView} openRequest={talkMenuRequest} onOpenRequestConsumed={consumeTalkMenuRequest} />
           <TherapistsView authState={visitorAuthState} showNotification={showNotification} mode="user" />
         </div>
       );
@@ -3326,7 +3336,15 @@ const LoveTimeApp = () => {
                   // Already inside 對話: the tab opens its destination menu
                   // instead of resetting you to 說開一件事.
                   if (item.id === 'talk' && isActive) {
-                    setTalkMenuSignal((n) => n + 1);
+                    setTalkMenuRequest(true);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                    return;
+                  }
+                  // 我們 always opens its destination menu (總覽／記錄時光／我們的牆).
+                  // Signed out there's no switcher, only the preview page.
+                  if (item.id === 'us' && authState.isAuthenticated) {
+                    if (!['us', 'calendar', 'record', 'wall'].includes(currentView)) setCurrentView('us');
+                    setUsMenuRequest(true);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                     return;
                   }

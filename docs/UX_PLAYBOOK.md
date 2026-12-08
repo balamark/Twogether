@@ -55,9 +55,12 @@ Twogether 是一個「情侶關係經營」App：記錄親密時光、用 AI 把
   `talk-roleplay-entry`／專業諮商師 `talk-therapists-entry`（`role="option"` +
   `aria-selected`）。已在對話系列時**再點一次底部「對話」分頁也會打開這個選單**，
   而不是把你丟回說開一件事。全程 `talk` 分頁保持高亮。roleplay/therapists 也從個人選單進得去。
-- **我們**：只有「記錄時光」（`CalendarView`），新增 月曆／時間軸 切換
-  （`us-view-toggle-calendar` / `us-view-toggle-timeline`，預設月曆；**記錄清單與快速回應
-  只在時間軸**）。我們的牆移到「對話」，愛情旅程移到用戶選單。
+- **我們**：落地頁是總覽（`UsView`）。和對話一樣用一行置頂下拉切換（2026-12-08 起，
+  `UsSwitcher.tsx`，「我們 / 目前位置 ⌄」，`us-switcher-toggle`）：總覽 `us-overview-entry`
+  ／記錄時光 `us-calendar-entry`（`CalendarView`）／我們的牆 `us-wall-card`。不同於對話，
+  **每次點底部「我們」都會打開這個選單**（不在這三頁時先回到總覽），因為兩個入口卡已從總覽
+  頁移除。記錄時光有 月曆／時間軸 切換（`us-view-toggle-calendar` /
+  `us-view-toggle-timeline`，預設月曆；**記錄清單與快速回應只在時間軸**）。愛情旅程在用戶選單。
 - **成長**：`GrowView.tsx`。成就統計（`AchievementsView`）＋ 事件分析與溝通模式
   （直接 import `EventAnalytics`，不經 `EventsView`）＋ 真實故事入口 `grow-stories-entry`。
   真實故事單人可用，**入口卡放在配對 gate 之上**。
