@@ -7,7 +7,8 @@ import { periodDateSet, fertileDateSet, predictedPeriodDateSet, addDays, predict
 import DayRhythmCard, { type DayStatusPatch } from './DayRhythmCard';
 import { formatYmdInTz } from '../utils/datetime';
 import { useScrollLock } from '../hooks/useScrollLock';
-import { apiService } from '../services/api';
+import { apiService, newRecordClientId } from '../services/api';
+import { loadRecordDraft, saveRecordDraft, clearRecordDraft, draftHasContent } from '../utils/recordDraft';
 import { useAsyncAction } from '../hooks/useAsyncAction';
 import { Button } from './ui/Button';
 import MomentResponseBar from './MomentResponseBar';
@@ -16,6 +17,7 @@ import { isCheckinPending } from '../utils/intimacyStats';
 import type { CycleRecord, DayStatus, MomentReactionKey, MomentCheckinAnswer } from '../services/api';
 import type { IntimateRecord, AuthState, Notification } from '../App';
 import { tr, isEnglish } from '../i18n/tr';
+import { clientLog } from '../utils/telemetry';
 
 // Image compression helper — pure, canvas-based. Co-located here since the
 // calendar record form is its only caller.
@@ -108,7 +110,8 @@ interface CalendarViewProps {
     location?: string,
     roleplayScript?: string,
     activityType?: string,
-  ) => Promise<void>;
+    opts?: { clientId?: string; fromForm?: boolean },
+  ) => Promise<boolean>;
   showNotification: (notification: Omit<Notification, 'id'>) => void;
   /** Sends a 快速回應 (chip and/or sentence) on a record. Optimistic; see App.tsx. */
   setRecordResponse: (
@@ -137,6 +140,31 @@ interface CalendarViewProps {
 
 // How long a deep-linked record stays highlighted after we scroll to it.
 const FOCUS_FLASH_MS = 2500;
+
+// Same limits the server checks (routes/love-moments.js FIELD_LIMITS). The
+// inputs stop at the limit and show a counter as it gets close, so a long
+// entry never bounces off the server.
+const RECORD_FIELD_LIMITS = {
+  description: 2000,
+  notes: 2000,
+  location: 200,
+  duration: 150,
+} as const;
+
+// "320 / 2000" under a field, shown once it's past 80% of the limit.
+const CharCount = ({ value, max, testId }: { value: string; max: number; testId: string }) => {
+  if (value.length < max * 0.8) return null;
+  const atLimit = value.length >= max;
+  return (
+    <p
+      data-testid={testId}
+      className={`text-xs mt-1 text-right ${atLimit ? 'text-red-600' : 'text-petal-muted'}`}
+    >
+      {value.length} / {max}
+      {atLimit && tr('（已達上限）', ' (limit reached)')}
+    </p>
+  );
+};
 
 // Calendar / record-keeping view. Defined at module scope (not inside App) so
 // its identity is stable across App re-renders — a nested definition would
@@ -406,6 +434,56 @@ const CalendarView = ({
   // empty and silently clamped every keystroke to a minimum of 1.
   const [periodLengthInput, setPeriodLengthInput] = useState<string>('5');
 
+  // ── New-record draft (src/utils/recordDraft.ts) ───────────────────────────
+  // recordClientIdRef: this record's own id, created on the first save and
+  // kept until it succeeds, so pressing 保存 again after a failure can never
+  // make two records. The draft keeps the typed fields on this device until
+  // then, through a reload or closing the app. Guests get no draft.
+  const draftUserId = authState.isGuest ? null : authState.user?.id ?? null;
+  const recordClientIdRef = useRef<string | null>(null);
+  const draftRestoredForOpenRef = useRef(false);
+  const [restoredDraft, setRestoredDraft] = useState<{ savedAt: string; hadPhoto: boolean } | null>(null);
+
+  // Opening the add form: bring back an unsaved draft, once per opening.
+  useEffect(() => {
+    if (!showRecordModal) {
+      draftRestoredForOpenRef.current = false;
+      setRestoredDraft(null);
+      return;
+    }
+    if (editingRecord || draftRestoredForOpenRef.current) return;
+    draftRestoredForOpenRef.current = true;
+    const draft = loadRecordDraft(draftUserId);
+    if (!draft) return;
+    recordClientIdRef.current = draft.clientId;
+    setRecordType('intimacy');
+    setRecordForm(prev => ({ ...prev, ...draft.form, photo: prev.photo }));
+    setRestoredDraft({ savedAt: draft.savedAt, hadPhoto: draft.hadPhoto });
+    clientLog('love_moment.draft_restored', { hadPhoto: draft.hadPhoto });
+  }, [showRecordModal, editingRecord, draftUserId]);
+
+  // Typing into the add form: keep the draft current (debounced).
+  useEffect(() => {
+    if (!showRecordModal || editingRecord || recordType === 'period' || !draftUserId) return;
+    if (!draftHasContent(recordForm)) return;
+    const timer = setTimeout(() => {
+      if (!recordClientIdRef.current) recordClientIdRef.current = newRecordClientId();
+      const { photo, ...fields } = recordForm;
+      saveRecordDraft(draftUserId, recordClientIdRef.current, fields, !!photo);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [recordForm, showRecordModal, editingRecord, recordType, draftUserId]);
+
+  const discardDraft = () => {
+    clearRecordDraft(draftUserId);
+    recordClientIdRef.current = null;
+    setRestoredDraft(null);
+    setRecordForm(prev => ({
+      ...prev, notes: '', description: '', duration: '', location: '', photo: '', roleplayScript: '',
+    }));
+    clientLog('love_moment.draft_discarded');
+  };
+
   // 親密節奏 day card: tapping ANY calendar day opens it. It shows the cycle
   // estimate, the user's 每日狀態, the day's records, and — for a day inside a
   // logged period — the review & undo for that period.
@@ -625,7 +703,8 @@ const CalendarView = ({
         return;
       }
     } else {
-      await addIntimateRecord(
+      if (!recordClientIdRef.current) recordClientIdRef.current = newRecordClientId();
+      const saved = await addIntimateRecord(
         recordForm.date,
         recordForm.time,
         recordForm.mood,
@@ -634,8 +713,16 @@ const CalendarView = ({
         recordForm.description || undefined,
         recordForm.duration || undefined,
         recordForm.location || undefined,
-        recordForm.roleplayScript || undefined
+        recordForm.roleplayScript || undefined,
+        undefined,
+        { clientId: recordClientIdRef.current, fromForm: true }
       );
+      // Not saved: keep the form open with everything still in it (and in the
+      // draft). It used to close and clear here, so one dropped connection
+      // threw away everything the person had typed.
+      if (!saved) return;
+      clearRecordDraft(draftUserId);
+      recordClientIdRef.current = null;
     }
 
     setShowRecordModal(false);
@@ -936,6 +1023,30 @@ const CalendarView = ({
                 </button>
               </div>
 
+              {restoredDraft && !editingRecord && (
+                <div
+                  data-testid="record-draft-restored"
+                  className="mb-4 flex items-start justify-between gap-3 rounded-md border border-petal-rule bg-petal-cream-2 px-3 py-2.5"
+                >
+                  <p className="text-sm text-petal-ink leading-relaxed">
+                    {tr('已帶回你上次還沒保存的內容，確認後按「保存記錄」就好。', 'We brought back what you hadn\'t saved last time. Check it and press "Save record".')}
+                    {restoredDraft.hadPhoto && (
+                      <span className="block text-xs text-petal-muted mt-0.5">
+                        {tr('照片沒有一起保留，需要的話請重新選一次。', 'The photo wasn\'t kept; pick it again if you want it.')}
+                      </span>
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={discardDraft}
+                    data-testid="record-draft-discard"
+                    className="shrink-0 text-xs text-petal-muted underline underline-offset-2 hover:text-petal-ink"
+                  >
+                    {tr('清空重寫', 'Start over')}
+                  </button>
+                </div>
+              )}
+
               <div className="space-y-3">
                 {/* Event type — only when cycle tracking is opted in and creating a new record */}
                 {cycleEnabled && !editingRecord && (
@@ -1041,9 +1152,11 @@ const CalendarView = ({
                     value={recordForm.description}
                     onChange={(e) => setRecordForm({...recordForm, description: e.target.value})}
                     placeholder={tr("分享這個美好時光的細節...", 'Share the details of this lovely moment...')}
+                    maxLength={RECORD_FIELD_LIMITS.description}
                     data-testid="record-description-input"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 h-16"
                   />
+                  <CharCount value={recordForm.description} max={RECORD_FIELD_LIMITS.description} testId="record-description-count" />
                 </div>
 
                 <div>
@@ -1056,9 +1169,11 @@ const CalendarView = ({
                     value={recordForm.location}
                     onChange={(e) => setRecordForm({...recordForm, location: e.target.value})}
                     placeholder={tr("例如：臥室、客廳", 'e.g. bedroom, living room')}
+                    maxLength={RECORD_FIELD_LIMITS.location}
                     data-testid="record-location-input"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500"
                   />
+                  <CharCount value={recordForm.location} max={RECORD_FIELD_LIMITS.location} testId="record-location-count" />
                 </div>
 
                 {/* Duration — editable so the roleplay default (15-30分鐘) can be changed */}
@@ -1072,9 +1187,11 @@ const CalendarView = ({
                     value={recordForm.duration}
                     onChange={(e) => setRecordForm({...recordForm, duration: e.target.value})}
                     placeholder={tr("例如：15-30分鐘", 'e.g. 15–30 min')}
+                    maxLength={RECORD_FIELD_LIMITS.duration}
                     data-testid="record-duration-input"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500"
                   />
+                  <CharCount value={recordForm.duration} max={RECORD_FIELD_LIMITS.duration} testId="record-duration-count" />
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     {[tr('15-30分鐘', '15–30 min'), tr('30-60分鐘', '30–60 min'), tr('1小時以上', 'Over 1 hour')].map((preset) => (
                       <button
@@ -1127,9 +1244,11 @@ const CalendarView = ({
                     value={recordForm.notes}
                     onChange={(e) => setRecordForm({...recordForm, notes: e.target.value})}
                     placeholder={tr("記錄這個特別時刻的感受...", 'Record how this special moment felt...')}
+                    maxLength={RECORD_FIELD_LIMITS.notes}
                     data-testid="record-notes-input"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 h-16"
                   />
+                  <CharCount value={recordForm.notes} max={RECORD_FIELD_LIMITS.notes} testId="record-notes-count" />
                 </div>
               </div>
 
