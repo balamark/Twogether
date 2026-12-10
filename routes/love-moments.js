@@ -106,41 +106,90 @@ async function notifyResponse(actorId, actorNickname, next, momentId) {
   }
 }
 
+// Field limits for a record. The record form (src/components/CalendarView.tsx
+// RECORD_FIELD_LIMITS) shows the same numbers as character counters, and
+// duration / roleplay_script match the column widths from migration 123.
+// notes and description are TEXT columns.
+const FIELD_LIMITS = {
+  notes: 2000,
+  description: 2000,
+  duration: 150,
+  location: 200,
+  roleplay_script: 300,
+};
+
+const momentFieldValidators = [
+  body('notes')
+    .optional({ nullable: true })
+    .isLength({ max: FIELD_LIMITS.notes })
+    .withMessage(`備註最多 ${FIELD_LIMITS.notes} 字，請刪減一些再保存`),
+  body('description')
+    .optional({ nullable: true })
+    .isLength({ max: FIELD_LIMITS.description })
+    .withMessage(`「描述你們做了什麼」最多 ${FIELD_LIMITS.description} 字，請刪減一些再保存`),
+  body('duration')
+    .optional({ nullable: true })
+    .isLength({ max: FIELD_LIMITS.duration })
+    .withMessage(`時長最多 ${FIELD_LIMITS.duration} 字，請刪減一些再保存`),
+  body('location')
+    .optional({ nullable: true })
+    .isLength({ max: FIELD_LIMITS.location })
+    .withMessage(`地點最多 ${FIELD_LIMITS.location} 字，請刪減一些再保存`),
+  body('roleplay_script')
+    .optional({ nullable: true })
+    .isLength({ max: FIELD_LIMITS.roleplay_script })
+    .withMessage(`劇本名稱最多 ${FIELD_LIMITS.roleplay_script} 字，請換一個較短的劇本名稱`),
+];
+
+// A rejected field is the user's to fix, so name it: the first message says
+// which field and what to do (the generic "驗證失敗" left people guessing).
+function validationFailure(req, res, route) {
+  const errors = validationResult(req);
+  if (errors.isEmpty()) return false;
+  const list = errors.array();
+  logWarn('love_moment.validation_failed', {
+    route,
+    userId: req.user?.id,
+    fields: list.map((e) => e.path),
+  });
+  res.status(400).json({
+    success: false,
+    error_code: 'VALIDATION_ERROR',
+    message: list[0].msg,
+    errors: list,
+  });
+  return true;
+}
+
+// The client's own record id, sent with a create so that a retry of the same
+// save (an automatic one after a dropped connection, or the person pressing
+// 保存 again) finds the record instead of making a second one.
+async function findOwnMoment(momentId, userId) {
+  const result = await db.query(
+    `SELECT lm.id, lm.moment_date, lm.notes, lm.description, lm.duration, lm.location,
+            lm.roleplay_script, lm.photo_id, lm.created_at, lm.recorded_by,
+            p.file_path AS photo_url
+       FROM love_moments lm
+       LEFT JOIN photos p ON p.id = lm.photo_id
+      WHERE lm.id = $1`,
+    [momentId]
+  );
+  return result.rows[0] || null;
+}
+
 // Create love moment
 router.post('/', [
   body('moment_date')
     .isISO8601()
-    .withMessage('請輸入有效的日期時間格式'),
-  body('notes')
-    .optional()
-    .isLength({ max: 1000 })
-    .withMessage('備註不能超過1000個字符'),
-  body('description')
-    .optional()
-    .isLength({ max: 500 })
-    .withMessage('描述不能超過500個字符'),
-  body('duration')
-    .optional()
-    .isLength({ max: 50 })
-    .withMessage('持續時間不能超過50個字符'),
-  body('location')
-    .optional()
-    .isLength({ max: 200 })
-    .withMessage('地點不能超過200個字符'),
-  body('roleplay_script')
-    .optional()
-    .isLength({ max: 2000 })
-    .withMessage('角色扮演劇本不能超過2000個字符')
+    .withMessage('日期或時間格式不正確，請重新選擇日期與時間'),
+  body('client_id')
+    .optional({ nullable: true })
+    .isUUID()
+    .withMessage('記錄編號格式不正確，請重新整理頁面後再保存'),
+  ...momentFieldValidators,
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: '驗證失敗',
-        errors: errors.array()
-      });
-    }
+    if (validationFailure(req, res, 'create')) return;
 
     const userId = req.user.id;
     const {
@@ -150,8 +199,37 @@ router.post('/', [
       duration,
       location,
       roleplay_script,
-      photo_id
+      photo_id,
+      client_id,
     } = req.body;
+
+    // Same save sent again (retry after a dropped connection): answer with the
+    // record that already exists, and skip the coins and notifications that
+    // the first request already did.
+    if (client_id) {
+      const existing = await findOwnMoment(client_id, userId);
+      if (existing) {
+        if (existing.recorded_by !== userId) {
+          logWarn('love_moment.create.client_id_conflict', { momentId: client_id, userId });
+          return res.status(409).json({
+            success: false,
+            error_code: 'MOMENT_ID_CONFLICT',
+            message: '這筆記錄無法保存，請重新整理頁面後再試一次',
+          });
+        }
+        logInfo('love_moment.create.deduped', { momentId: client_id, userId });
+        const { recorded_by: _recordedBy, ...moment } = existing;
+        return res.status(200).json({
+          success: true,
+          deduped: true,
+          message: '愛情時刻記錄成功',
+          love_moment: {
+            ...moment,
+            recorded_by: { id: userId, nickname: req.user.nickname },
+          },
+        });
+      }
+    }
 
     // Find user's couple (optional - users can record even when unpaired)
     const coupleResult = await db.query(
@@ -163,20 +241,43 @@ router.post('/', [
     const coupleId = coupleResult.rows.length > 0 ? coupleResult.rows[0].id : null;
 
     // Create love moment
-    const momentId = uuidv4();
+    const momentId = client_id || uuidv4();
     const now = new Date().toISOString();
 
+    // ON CONFLICT covers two copies of the same save racing each other: the
+    // one that loses inserts nothing and answers with the winner's record.
     const result = await db.query(`
       INSERT INTO love_moments (
         id, couple_id, recorded_by, moment_date, notes, description,
         duration, location, roleplay_script, photo_id, created_at
       )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      ON CONFLICT (id) DO NOTHING
       RETURNING id, moment_date, notes, description, duration, location, roleplay_script, photo_id, created_at
     `, [
       momentId, coupleId, userId, moment_date, notes || null, description || null,
       duration || null, location || null, roleplay_script || null, photo_id || null, now
     ]);
+
+    if (result.rows.length === 0) {
+      const existing = await findOwnMoment(momentId, userId);
+      if (!existing || existing.recorded_by !== userId) {
+        logWarn('love_moment.create.client_id_conflict', { momentId, userId });
+        return res.status(409).json({
+          success: false,
+          error_code: 'MOMENT_ID_CONFLICT',
+          message: '這筆記錄無法保存，請重新整理頁面後再試一次',
+        });
+      }
+      logInfo('love_moment.create.deduped', { momentId, userId, race: true });
+      const { recorded_by: _recordedBy, ...moment } = existing;
+      return res.status(200).json({
+        success: true,
+        deduped: true,
+        message: '愛情時刻記錄成功',
+        love_moment: { ...moment, recorded_by: { id: userId, nickname: req.user.nickname } },
+      });
+    }
 
     const moment = result.rows[0];
 
@@ -189,7 +290,17 @@ router.post('/', [
       photoUrl = pr.rows[0]?.file_path || null;
     }
 
-    logInfo('Love moment created', { momentId, coupleId, hasPhoto: !!moment.photo_id });
+    logInfo('Love moment created', {
+      momentId, coupleId, hasPhoto: !!moment.photo_id, clientId: !!client_id,
+      // Lengths only, never the text: shows how full records get without
+      // putting anyone's diary into the logs.
+      lengths: {
+        notes: (notes || '').length,
+        description: (description || '').length,
+        location: (location || '').length,
+        duration: (duration || '').length,
+      },
+    });
     await creditPositiveInteraction({ actorId: userId, category: 'love_moment', sourceId: momentId });
 
     // Let the partner know (in-app + LINE + email), best-effort.
@@ -220,10 +331,10 @@ router.post('/', [
     });
 
   } catch (error) {
-    logError('Create love moment failed', { err: error.message, stack: error.stack });
+    logDbError('Create love moment failed', error, { userId: req.user?.id, stack: error.stack });
     res.status(500).json({
-      success: false,
-      message: '記錄愛情時刻失敗'
+      ...errorResponseBody('伺服器暫時無法保存這筆記錄，你填的內容都還在，請稍後再按一次保存', error),
+      error_code: 'MOMENT_SAVE_FAILED',
     });
   }
 });
@@ -634,37 +745,11 @@ router.put('/:id', [
   body('moment_date')
     .optional()
     .isISO8601()
-    .withMessage('請輸入有效的日期時間格式'),
-  body('notes')
-    .optional()
-    .isLength({ max: 1000 })
-    .withMessage('備註不能超過1000個字符'),
-  body('description')
-    .optional()
-    .isLength({ max: 500 })
-    .withMessage('描述不能超過500個字符'),
-  body('duration')
-    .optional()
-    .isLength({ max: 50 })
-    .withMessage('持續時間不能超過50個字符'),
-  body('location')
-    .optional()
-    .isLength({ max: 200 })
-    .withMessage('地點不能超過200個字符'),
-  body('roleplay_script')
-    .optional()
-    .isLength({ max: 2000 })
-    .withMessage('角色扮演劇本不能超過2000個字符')
+    .withMessage('日期或時間格式不正確，請重新選擇日期與時間'),
+  ...momentFieldValidators,
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: '驗證失敗',
-        errors: errors.array()
-      });
-    }
+    if (validationFailure(req, res, 'update')) return;
 
     const userId = req.user.id;
     const momentId = req.params.id;

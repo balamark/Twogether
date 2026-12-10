@@ -2,7 +2,7 @@ import axios from 'axios';
 import { guestAdapter } from '../guest/guestApi';
 import { currentUserId } from '../guest/guestMode';
 import { formatYmdInTz, browserTz } from '../utils/datetime';
-import { setLastRequestId } from '../utils/telemetry';
+import { setLastRequestId, clientLog } from '../utils/telemetry';
 import { startApiTimer, recordApiTiming } from '../utils/perf';
 import { clearQueryCache, invalidateQueries } from './queryCache';
 import { cachingAdapter, clearResponseCache } from './responseCache';
@@ -38,6 +38,16 @@ export interface MomentResponse {
   note: string | null;
   nickname: string | null;
   updated_at: string;
+}
+
+// A fresh id for one record save (see createIntimateRecord). randomUUID needs a
+// secure context; the fallback is only for plain-http local development.
+export function newRecordClientId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
 }
 
 interface IntimateRecord {
@@ -2443,7 +2453,14 @@ class ApiService {
     await apiClient.post(`/love-moments/${momentId}/checkin/dismiss`);
   }
 
-  async createIntimateRecord(record: Omit<IntimateRecord, 'id' | 'timestamp'>): Promise<IntimateRecord> {
+  // `clientId` is this save's own record id. The server treats a second create
+  // with the same id as the same record, so a save can be sent again safely:
+  // automatically once here after a dropped connection, or by the person
+  // pressing 保存 again on the form that is still open.
+  async createIntimateRecord(
+    record: Omit<IntimateRecord, 'id' | 'timestamp'>,
+    clientId: string = newRecordClientId(),
+  ): Promise<IntimateRecord> {
     try {
       // Validate required fields
       if (!record.date || !record.time) {
@@ -2451,6 +2468,7 @@ class ApiService {
       }
 
       const apiPayload = {
+        client_id: clientId,
         moment_date: new Date(`${record.date}T${record.time}`).toISOString(),
         notes: record.notes?.trim() || null,
         description: record.description?.trim(),
@@ -2461,8 +2479,24 @@ class ApiService {
         photo_id: record.photoId ?? null, // link the uploaded photo, if any
       };
 
-      const response = await apiClient.post('/love-moments', apiPayload);
-      console.log('Create record API response:', response.data); // Debug log
+      let response;
+      try {
+        response = await apiClient.post('/love-moments', apiPayload);
+      } catch (firstError: unknown) {
+        // NETWORK_ERROR = no answer at all. In production (Dec 2026) Safari
+        // failed this POST in 25 ms after the form sat open for two minutes:
+        // a stale connection, the request never reached the server. Writes are
+        // otherwise never retried, but this one carries client_id, so a repeat
+        // can't duplicate the record. A TIMEOUT is not retried here: that
+        // request may still be running, and the form stays open for the
+        // person to press 保存 again (also deduped).
+        if ((firstError as { error_code?: string })?.error_code !== 'NETWORK_ERROR') throw firstError;
+        clientLog('love_moment.create_retry', { reason: 'NETWORK_ERROR' }, 'warn');
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        response = await apiClient.post('/love-moments', apiPayload);
+        clientLog('love_moment.create_retry_ok', { deduped: !!response.data?.deduped });
+      }
+      if (import.meta.env.DEV) console.log('Create record API response:', response.data);
 
       // The API returns {success: true, message: "...", love_moment: {...}}
       // We need to extract the love_moment object

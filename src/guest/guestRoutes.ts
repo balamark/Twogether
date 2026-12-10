@@ -221,8 +221,12 @@ export const ROUTES: GuestRoute[] = [
   // ── 記錄時光 love moments + cycle + day status ─────────────────────────────
   { method: 'get', re: P('/love-moments'), handler: ({ db }) => ok({ love_moments: [...t(db, 'love_moments')].sort((a, b) => str(b.moment_date).localeCompare(str(a.moment_date))) }) },
   { method: 'post', re: P('/love-moments'), handler: ({ db, body }) => {
+    // Same client_id = the same save sent again (see routes/love-moments.js).
+    const clientId = str(body.client_id);
+    const existing = clientId ? t(db, 'love_moments').find((x) => x.id === clientId) : undefined;
+    if (existing) return ok({ deduped: true, message: tr('已記錄', 'Saved'), love_moment: existing });
     const row: Row = {
-      id: gid('gm'), moment_date: str(body.moment_date) || now(), created_at: now(), notes: body.notes ?? '',
+      id: clientId || gid('gm'), moment_date: str(body.moment_date) || now(), created_at: now(), notes: body.notes ?? '',
       description: body.description ?? '', duration: body.duration ?? '', location: body.location ?? '',
       roleplay_script: body.roleplay_script ?? '', activity_type: body.activity_type ?? 'intimate', coins_earned: 10,
       recorded_by: { id: ME, nickname: guestNickname() }, my_response: null, partner_response: null,

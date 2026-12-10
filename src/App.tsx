@@ -54,7 +54,7 @@ import PlaybooksView from './components/playbooks/PlaybooksView';
 import { isPlaybooksPath, slugFromLocation } from './components/playbooks/playbookShared';
 import { resolveCompanion } from './utils/aiCompanions';
 import { currentSubscription, notificationPermission, pushPlatform } from './services/webPush';
-import { apiService, getTokenExpiry, clearAuthStorage } from './services/api';
+import { apiService, getTokenExpiry, clearAuthStorage, newRecordClientId } from './services/api';
 import { clearQueryCache } from './services/queryCache';
 import { clearResponseCache } from './services/responseCache';
 import type { CycleRecord, BillingStatus, PairingInvitationSummary, MomentResponse, MomentReactionKey, MomentCheckin } from './services/api';
@@ -1968,6 +1968,10 @@ const LoveTimeApp = () => {
     }
   }, [intimateRecords.length, updateIntimacyMilestones]);
 
+  // Photos already uploaded for a record save that then failed, by the save's
+  // clientId, so pressing 保存 again doesn't upload a second copy.
+  const uploadedRecordPhotos = useRef(new Map<string, { source: string; id: string | null; url: string | null }>());
+
   const addIntimateRecord = async (
     date: string, 
     time: string, 
@@ -1978,14 +1982,25 @@ const LoveTimeApp = () => {
     duration?: string,
     location?: string,
     roleplayScript?: string,
-    activityType: string = 'regular'
-  ) => {
+    activityType: string = 'regular',
+    // clientId: the form's own record id, so pressing 保存 again after a
+    // failure finds the same record instead of making a second one.
+    // fromForm: the caller keeps its form open on failure, so the message can
+    // say the entries are still there.
+    opts: { clientId?: string; fromForm?: boolean } = {}
+  ): Promise<boolean> => {
+    const clientId = opts.clientId || newRecordClientId();
     try {
       let photoId: string | null = null;
       let photoUrl: string | null = null;
 
-      // Upload photo if provided
-      if (photo) {
+      // A retry of the same save reuses the photo it already uploaded rather
+      // than uploading (and orphaning) a second copy.
+      const uploaded = photo ? uploadedRecordPhotos.current.get(clientId) : undefined;
+      if (uploaded && uploaded.source === photo) {
+        photoId = uploaded.id;
+        photoUrl = uploaded.url;
+      } else if (photo) {
         try {
           // Convert base64 data URL to File object directly (avoid CSP violation)
           const base64Data = photo.split(',')[1]; // Remove "data:image/jpeg;base64," prefix
@@ -2002,6 +2017,7 @@ const LoveTimeApp = () => {
           const photoResponse = await apiService.uploadPhoto(file, description);
           photoId = photoResponse.id;
           photoUrl = photoResponse.url;
+          uploadedRecordPhotos.current.set(clientId, { source: photo, id: photoId, url: photoUrl });
         } catch (photoError) {
           console.error('Photo upload failed:', photoError);
           showNotification({
@@ -2028,10 +2044,14 @@ const LoveTimeApp = () => {
         activityType
       };
       
-      const newRecord = await apiService.createIntimateRecord(recordData);
-      
-      // Update local state
-      setIntimateRecords(prev => [...prev, newRecord]);
+      const newRecord = await apiService.createIntimateRecord(recordData, clientId);
+      uploadedRecordPhotos.current.delete(clientId);
+
+      // Update local state (a deduped retry answers with a record we may
+      // already hold, so never add the same one twice).
+      setIntimateRecords(prev => (
+        newRecord.apiId && prev.some(r => r.apiId === newRecord.apiId) ? prev : [...prev, newRecord]
+      ));
       
       // Show success notification. First-success nudge (playbook P1-3): point
       // at the natural next action once, then stay quiet.
@@ -2048,14 +2068,43 @@ const LoveTimeApp = () => {
             : badgeProgress,
         duration: firstRecord ? 9000 : 6000
       });
+      return true;
     } catch (error: unknown) {
       console.error('Error adding intimate record:', error);
-      showNotification({
-        type: 'error',
-        title: tr('記錄失敗', 'Couldn\'t record'),
-        message: (error as Error)?.message || tr('無法保存記錄，請檢查網絡連接', 'Couldn\'t save the record. Please check your connection'),
-        duration: 8000
-      });
+      const code = (error as { error_code?: string })?.error_code;
+      clientLog('love_moment.create_failed', { error_code: code ?? null, fromForm: !!opts.fromForm }, 'warn');
+      const kept = opts.fromForm
+        ? tr('你填的內容都還在，', 'Everything you entered is still here. ')
+        : '';
+      let title = tr('記錄失敗', 'Couldn\'t record');
+      let message = (error as Error)?.message || tr('無法保存記錄，請稍後再試一次', 'Couldn\'t save the record. Please try again in a moment');
+      let type: 'error' | 'warning' = 'error';
+      if (code === 'NETWORK_ERROR') {
+        title = tr('記錄沒有送出', 'The record wasn\'t sent');
+        message = opts.fromForm
+          ? tr(
+            `網路連線中斷，這筆記錄還沒存進去。${kept}確認網路後再按一次「保存記錄」就好。`,
+            `The connection dropped, so this record wasn't saved yet. ${kept}Check your connection and press "Save record" again.`
+          )
+          : tr('網路連線中斷，這筆記錄還沒存進去。確認網路後再試一次，或到「我們 → 記錄時光」手動新增。', 'The connection dropped, so this record wasn\'t saved yet. Check your connection and try again, or add it by hand under Us → Calendar.');
+      } else if (code === 'TIMEOUT') {
+        // May have gone through; pressing 保存 again is deduped by clientId.
+        type = 'warning';
+        title = tr('還在確認是否已保存', 'Not sure it saved yet');
+        message = opts.fromForm
+          ? tr(
+            `連線逾時，這筆記錄可能已經存進去了。${kept}再按一次「保存記錄」也不會重複。`,
+            `The connection timed out, so this record may already be saved. ${kept}Pressing "Save record" again won't create a duplicate.`
+          )
+          : tr('連線逾時，這筆記錄可能已經存進去了。請重新整理後到「記錄時光」確認，先不要重複新增。', 'The connection timed out, so this record may already be saved. Refresh and check Calendar before adding it again.');
+      } else if (code === 'VALIDATION_ERROR') {
+        type = 'warning';
+        title = tr('有欄位需要修改', 'A field needs a change');
+      } else if (kept) {
+        message = `${message}${tr('（你填的內容都還在）', ' (everything you entered is still here)')}`;
+      }
+      showNotification({ type, title, message, duration: 10000 });
+      return false;
     }
   };
 
