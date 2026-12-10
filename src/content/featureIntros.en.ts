@@ -52,8 +52,8 @@ export const FEATURE_INTROS_EN: Record<string, IntroCopy> = {
         a: 'Each of your Love Bank balances, plus the average of both. Only the other person can add to yours (a thank-you deposit, or confirming your deposit request), so it reflects how cared for they feel by you. Tap the card to make a deposit, confirm a request or redeem a gift.',
       },
       {
-        q: 'Where did the old calendar go?',
-        a: 'It is still here, one level down: open Us and tap the calendar. Your intimacy and cycle records are unchanged.',
+        q: 'Where are the Calendar and Our wall?',
+        a: 'Tap Us at the bottom and a menu opens: Overview, Calendar and Our wall. While on any of the three, you can also switch with the "Us / …" line at the top. Your intimacy and cycle records and your wall posts are unchanged.',
       },
     ],
   },

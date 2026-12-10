@@ -79,7 +79,7 @@ test.describe('對話 — a persistent switcher over 說開一件事', () => {
     await expect(page.getByRole('heading', { name: /說開一件事/ })).toBeVisible();
   });
 
-  test('情緒檢查 opens from the profile menu, and 我們的牆 from a card on 我們', async ({
+  test('情緒檢查 opens from the profile menu, and 我們的牆 from the 我們 menu', async ({
     page,
   }) => {
     test.setTimeout(60000);
@@ -93,6 +93,7 @@ test.describe('對話 — a persistent switcher over 說開一件事', () => {
     await page.getByTestId('us-wall-card').click();
     await expect(page.getByTestId('nav-tab-us')).toBeVisible();
     await expect(page.getByTestId('talk-switcher')).toHaveCount(0);
+    await expect(page.getByTestId('us-switcher-toggle')).toContainText('我們的牆');
   });
 
   test('寫下我的情緒，讓對方接住 lands on the composer, not the history list', async ({
@@ -113,5 +114,46 @@ test.describe('對話 — a persistent switcher over 說開一件事', () => {
     await page.getByTestId('nav-tab-talk').click();
     await expect(page.getByTestId('events-compose-button')).toBeVisible();
     await expect(page.getByTestId('compose-raw-input')).toHaveCount(0);
+  });
+});
+
+// 我們 works like 對話: 記錄時光 and 我們的牆 fold into a sticky title dropdown
+// (我們 / <current> ⌄) on 總覽, 記錄時光 and 我們的牆 — and tapping the 我們 tab
+// opens it straight away, from anywhere.
+test.describe('我們 — a dropdown with 總覽／記錄時光／我們的牆', () => {
+  test.beforeEach(async ({ page }) => {
+    await seedAuth(page);
+    await seedQuota(page, 1, 10);
+    await page.goto('/');
+    await page.waitForLoadState('domcontentloaded');
+  });
+
+  test('tapping 我們 opens the three-option menu; it follows you to each page', async ({ page }) => {
+    test.setTimeout(60000);
+
+    await page.getByTestId('nav-tab-us').click();
+    await expect(page.getByTestId('us-view')).toBeVisible();
+    await expect(page.getByTestId('us-switcher-menu')).toBeVisible();
+    for (const id of ['us-overview-entry', 'us-calendar-entry', 'us-wall-card']) {
+      await expect(page.getByTestId(id)).toBeVisible();
+    }
+    await expect(page.getByTestId('us-overview-entry')).toHaveAttribute('aria-selected', 'true');
+
+    // Pick 記錄時光: the menu closes and the switcher names the page.
+    await page.getByTestId('us-calendar-entry').click();
+    await expect(page.getByTestId('us-switcher-menu')).toHaveCount(0);
+    await expect(page.getByTestId('us-switcher-toggle')).toContainText('記錄時光');
+    await expect(page.getByTestId('nav-tab-us')).toHaveAttribute('aria-current', 'page');
+
+    // Tapping 我們 again opens the menu instead of resetting to 總覽.
+    await page.getByTestId('nav-tab-us').click();
+    await expect(page.getByTestId('us-calendar-entry')).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('us-wall-card').click();
+    await expect(page.getByTestId('us-switcher-toggle')).toContainText('我們的牆');
+
+    // The title row toggles it too, like 對話's.
+    await page.getByTestId('us-switcher-toggle').click();
+    await page.getByTestId('us-overview-entry').click();
+    await expect(page.getByTestId('us-view')).toBeVisible();
   });
 });

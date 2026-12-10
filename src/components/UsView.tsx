@@ -204,40 +204,9 @@ const UsView: React.FC<UsViewProps> = ({ onNavigate }) => {
         </section>
       </div>
 
-      {/* Quiet link to the intimacy/cycle calendar, which used to BE this tab.
-          Kept reachable so nobody loses their records; just no longer the first
-          thing 我們 shows. */}
-      <button
-        type="button"
-        onClick={() => { trackAction('us.calendar'); onNavigate('calendar'); }}
-        data-testid="us-calendar-entry"
-        className="w-full flex items-center gap-3 rounded-2xl border border-petal-rule bg-white px-4 py-3.5 text-left hover:border-petal-ink transition-colors"
-      >
-        <span className="text-base" aria-hidden>🗓️</span>
-        <span className="min-w-0 flex-1">
-          <span className="block font-display text-sm text-petal-ink">{tr('記錄時光', 'Calendar')}</span>
-          <span className="block font-body text-[11px] text-petal-muted">{tr('親密與心情的月曆，看見你們的節奏', 'A calendar of intimacy and moods, to see your rhythm')}</span>
-        </span>
-        <ChevronRight className="w-4 h-4 text-petal-muted shrink-0" strokeWidth={1.5} />
-      </button>
-
-      {/* 我們的牆 — the shared wall of posts and photos. It used to be a chip in
-          the 對話 switcher, but it's about keeping good moments, not talking
-          something through, so it lives here as a small card under the calendar
-          instead of a tab of its own. */}
-      <button
-        type="button"
-        onClick={() => { trackAction('us.wall'); onNavigate('wall'); }}
-        data-testid="us-wall-card"
-        className="w-full flex items-center gap-3 rounded-2xl border border-petal-rule bg-white px-4 py-3.5 text-left hover:border-petal-ink transition-colors"
-      >
-        <span className="text-base" aria-hidden>📌</span>
-        <span className="min-w-0 flex-1">
-          <span className="block font-display text-sm text-petal-ink">{tr('我們的牆', 'Our wall')}</span>
-          <span className="block font-body text-[11px] text-petal-muted">{tr('一起貼上照片和想說的話，留住彼此的日常', 'Pin photos and notes together to keep your everyday moments')}</span>
-        </span>
-        <ChevronRight className="w-4 h-4 text-petal-muted shrink-0" strokeWidth={1.5} />
-      </button>
+      {/* 記錄時光 and 我們的牆 used to be two cards here; they now live in the
+          我們 switcher (UsSwitcher) at the top of this page, which also opens
+          whenever the 我們 tab is tapped. */}
     </div>
   );
 };
