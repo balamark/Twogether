@@ -76,6 +76,9 @@ adds a fragment file in `changelog/`; CI compiles them into the block below —
 see `CLAUDE.md`.)
 
 <!-- changelog:begin (generated from changelog/*.md — edit those, not this) -->
+### 2026-12-08
+- **「我們」也有下拉選單了**: 點下方的「我們」會直接打開選單——總覽、記錄時光、我們的牆，一點就到。在這三頁之間也能用最上面那行「我們 / …」切換，跟「對話」一樣，不用再滑到頁面底部找入口。
+
 ### 2026-12-02
 - **手機推播（支援 iPhone）**: 另一半回覆、傳來邀請或提醒時，直接跳出手機通知，不必再靠 LINE。iPhone 把 Twogether「加入主畫面」後就能開啟（iOS 16.4 以上），Android 和電腦瀏覽器直接開；到「設定 → 手機推播」照步驟操作，每台裝置可以分開開關，登出時也會自動關閉。
 
