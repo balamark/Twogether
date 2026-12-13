@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Camera, MapPin, Play, Clock, Trash2, LayoutGrid, ListTree } from 'lucide-react';
+import { Camera, MapPin, Play, Clock, Trash2, CalendarDays, List, Plus, ChevronRight } from 'lucide-react';
 import CalendarDatePicker from './CalendarDatePicker';
 import InfoHint from './InfoHint';
 import { IntimacyStatsCards, CalendarHeatmap } from './AchievementsView';
@@ -12,6 +12,7 @@ import { loadRecordDraft, saveRecordDraft, clearRecordDraft, draftHasContent } f
 import { useAsyncAction } from '../hooks/useAsyncAction';
 import { Button } from './ui/Button';
 import MomentResponseBar from './MomentResponseBar';
+import { reactionMeta } from '../content/momentReactions';
 import { MomentCheckinCard, CheckinSummary } from './MomentCheckinCard';
 import { isCheckinPending } from '../utils/intimacyStats';
 import type { CycleRecord, DayStatus, MomentReactionKey, MomentCheckinAnswer } from '../services/api';
@@ -65,20 +66,35 @@ const daysBetweenYmd = (laterYmd: string, earlierYmd: string): number | null => 
   return Math.round((a.getTime() - b.getTime()) / 86400000);
 };
 
-// Chinese-numeral date formatter for editorial meta lines. e.g. 二〇二五年九月七日
-const toChineseNum = (n: number): string => {
-  const cn = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-  if (n < 10) return cn[n];
-  if (n < 20) return n === 10 ? '十' : `十${cn[n - 10]}`;
-  if (n < 30) return n === 20 ? '二十' : `二十${cn[n - 20]}`;
-  return n === 30 ? '三十' : `三十${cn[n - 30]}`;
-};
-const chineseYear = (y: number): string =>
-  y.toString().split('').map(c => '〇一二三四五六七八九'[parseInt(c, 10)]).join('');
-const formatChineseDate = (d: Date): string =>
+// 「2008年10月5日」/ "Oct 5, 2008". Plain digits: the header used to spell the
+// date in Chinese numerals (二〇〇八年十月五日), which was pretty and slow to read.
+const formatShortDate = (d: Date): string =>
   isEnglish()
-    ? d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
-    : `${chineseYear(d.getFullYear())}年${toChineseNum(d.getMonth() + 1)}月${toChineseNum(d.getDate())}日`;
+    ? d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+    : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+
+// A record's day as 「12月12日 週六」/ "Sat, Dec 12" (year only when it isn't
+// this year), instead of the raw 2026-12-12.
+const formatRecordDate = (ymd: string): string => {
+  const d = new Date(ymd + 'T00:00:00');
+  if (Number.isNaN(d.getTime())) return ymd;
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  if (isEnglish()) {
+    return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  }
+  const wd = '日一二三四五六'[d.getDay()];
+  return `${sameYear ? '' : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日 週${wd}`;
+};
+
+// Partner responses newer than this are flagged 新 and counted on the list tab.
+// Stored per account (never for guests, whose identity must not be persisted).
+const SEEN_KEY = (userId: string) => `momentResponsesSeenAt:${userId}`;
+// First visit with nothing stored: only the last week counts as new, so an old
+// account doesn't open to a badge of 40.
+const FIRST_SEEN_LOOKBACK_MS = 7 * 86400000;
+// Refetch records on open / return to the tab, but not more often than this.
+const RECORDS_REFRESH_MIN_MS = 20000;
+let lastRecordsRefreshAt = 0;
 
 interface CalendarViewProps {
   selectedDate: string;
@@ -119,7 +135,7 @@ interface CalendarViewProps {
     patch: { reaction?: MomentReactionKey | null; note?: string | null }
   ) => Promise<void>;
   partnerNickname: string;
-  showRecordDetails: (recordId: number) => void;
+  showRecordDetails: (recordId: number, opts?: { focusNote?: boolean }) => void;
   openDeleteConfirm: (record: IntimateRecord) => void;
   defaultRoleplayScripts: { title: string }[];
   customScripts: { title: string }[];
@@ -280,38 +296,48 @@ const CalendarView = ({
   }, [autoOpenAddRecord]);
 
   // Deep link from 通知中心 (回應／新增／更新了記錄): land on that record in the
-  // 時間軸. Records are loaded once at login, so one the partner just made may
-  // not be here yet — refetch once before saying it's gone.
+  // 回憶列表. Always refetch first: the record may be new, and even one we hold
+  // is stale (a 回應 notification would otherwise land on a row that doesn't
+  // show the reply yet). Scroll only once the fresh list is in, so a re-render
+  // can't cut the smooth scroll short.
   const [highlightRecordApiId, setHighlightRecordApiId] = useState<string | null>(null);
   const [scrollToRecordApiId, setScrollToRecordApiId] = useState<string | null>(null);
   const focusRefetchedRef = useRef<string | null>(null);
+  const focusFetchFailedRef = useRef(false);
+  const [focusFetchSettled, setFocusFetchSettled] = useState(0);
   useEffect(() => {
     if (!focusRecordApiId) return;
+    if (focusRefetchedRef.current !== focusRecordApiId) {
+      focusRefetchedRef.current = focusRecordApiId;
+      focusFetchFailedRef.current = false;
+      lastRecordsRefreshAt = Date.now();
+      apiService.getIntimateRecords()
+        .then((records) => setIntimateRecords(records))
+        .catch((err) => {
+          focusFetchFailedRef.current = true;
+          lastRecordsRefreshAt = 0;
+          clientLog('love_moment.focus_refresh_failed', { message: err instanceof Error ? err.message : String(err) }, 'warn');
+          setFocusFetchSettled((n) => n + 1);
+        });
+      return;
+    }
     if (!intimateRecords.some((r) => r.apiId === focusRecordApiId)) {
-      if (focusRefetchedRef.current !== focusRecordApiId) {
-        focusRefetchedRef.current = focusRecordApiId;
-        apiService.getIntimateRecords()
-          .then((records) => setIntimateRecords(records))
-          .catch((err) => {
-            focusRefetchedRef.current = null;
-            showNotification({
-              type: 'error',
-              title: tr('無法載入記錄', 'Couldn\'t load your records'),
-              message: err instanceof Error
-                ? err.message
-                : tr('請檢查網路後重新整理頁面再試一次。', 'Check your connection, then refresh the page and try again.'),
-            });
-            onFocusRecordConsumed?.();
-          });
+      focusRefetchedRef.current = null;
+      if (focusFetchFailedRef.current) {
+        showNotification({
+          type: 'error',
+          title: tr('無法載入記錄', 'Couldn\'t load your records'),
+          message: tr('請檢查網路後重新整理頁面再試一次。', 'Check your connection, then refresh the page and try again.'),
+        });
+        onFocusRecordConsumed?.();
         return;
       }
-      focusRefetchedRef.current = null;
       showNotification({
         type: 'info',
         title: tr('找不到這筆記錄', 'Couldn\'t find that record'),
         message: tr(
-          '它可能已經被刪除了。其他記錄都在下方的時間軸裡。',
-          'It may have been deleted. Your other records are in the timeline below.'
+          '它可能已經被刪除了。其他記錄都在下方的回憶列表裡。',
+          'It may have been deleted. Your other records are in Memories below.'
         ),
       });
       setViewMode('timeline');
@@ -332,15 +358,26 @@ const CalendarView = ({
     setScrollToRecordApiId(focusRecordApiId);
     onFocusRecordConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusRecordApiId, intimateRecords]);
+  }, [focusRecordApiId, intimateRecords, focusFetchSettled]);
 
-  // Runs after the commit that switched to 時間軸, so the row exists to scroll to.
+  // Runs after the commit that switched to 回憶列表, so the row exists to scroll to.
   useEffect(() => {
     if (!scrollToRecordApiId || viewMode !== 'timeline') return;
-    document
-      .querySelector<HTMLElement>(`[data-record-api-id="${CSS.escape(scrollToRecordApiId)}"]`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const selector = `[data-record-api-id="${CSS.escape(scrollToRecordApiId)}"]`;
+    document.querySelector<HTMLElement>(selector)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setScrollToRecordApiId(null);
+    // The row sits in a scroll box inside the scrolling page, so this is two
+    // smooth scrolls at once, and a window.scrollTo from elsewhere in the same
+    // moment (the inbox closing, the nav's scroll reset) cancels the page's
+    // half. If the row still isn't on screen once things settle, finish it.
+    // (No cleanup: clearing scrollToRecordApiId re-runs this effect at once,
+    // which would cancel the check. It's a no-op if the row is gone.)
+    window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(selector);
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= window.innerHeight) el.scrollIntoView({ block: 'center' });
+    }, 700);
   }, [scrollToRecordApiId, viewMode]);
 
   useEffect(() => {
@@ -348,6 +385,72 @@ const CalendarView = ({
     const t = window.setTimeout(() => setHighlightRecordApiId(null), FOCUS_FLASH_MS);
     return () => window.clearTimeout(t);
   }, [highlightRecordApiId]);
+
+  // --- 對方的回應 ----------------------------------------------------------
+  // Records used to load once at login, so a 回應 the partner left an hour ago
+  // never showed up until a full reload: from their side the tap did nothing.
+  // Refetch when this page opens and whenever the tab comes back to the front.
+  useEffect(() => {
+    const refresh = () => {
+      if (Date.now() - lastRecordsRefreshAt < RECORDS_REFRESH_MIN_MS) return;
+      lastRecordsRefreshAt = Date.now();
+      apiService.getIntimateRecords()
+        .then((records) => setIntimateRecords(records))
+        .catch((err) => {
+          // The list on screen is still valid; a quiet background refresh that
+          // fails is logged, not toasted.
+          lastRecordsRefreshAt = 0;
+          clientLog('love_moment.refresh_failed', { message: err instanceof Error ? err.message : String(err) }, 'warn');
+        });
+    };
+    // A deep link fetches (and then scrolls) on its own; don't race it.
+    if (!focusRecordApiId) refresh();
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // New partner responses: counted on the 回憶列表 tab and announced by a
+  // banner over the calendar (the default view, where records don't show).
+  const seenUserId = authState.isGuest ? null : authState.user?.id ?? null;
+  const [seenAt, setSeenAt] = useState<number>(() => {
+    let stored = NaN;
+    try { stored = seenUserId ? Number(localStorage.getItem(SEEN_KEY(seenUserId))) : NaN; } catch { /* private mode */ }
+    return Number.isFinite(stored) && stored > 0 ? stored : Date.now() - FIRST_SEEN_LOOKBACK_MS;
+  });
+  // What counted as "new" when the list was opened, so the 新 tags stay put
+  // while you read even though seenAt has already moved on.
+  const [listNewSince, setListNewSince] = useState<number | null>(null);
+  const partnerResponseAt = (r: IntimateRecord) =>
+    r.partnerResponse?.updated_at ? Date.parse(r.partnerResponse.updated_at) : NaN;
+  const unseenPartnerResponses = React.useMemo(
+    () => intimateRecords
+      .filter((r) => partnerResponseAt(r) > seenAt)
+      .sort((a, b) => partnerResponseAt(b) - partnerResponseAt(a)),
+    [intimateRecords, seenAt]
+  );
+  useEffect(() => {
+    if (viewMode !== 'timeline' || unseenPartnerResponses.length === 0) return;
+    setListNewSince((prev) => prev ?? seenAt);
+    const latest = Math.max(Date.now(), ...unseenPartnerResponses.map(partnerResponseAt));
+    setSeenAt(latest);
+    if (seenUserId) {
+      try { localStorage.setItem(SEEN_KEY(seenUserId), String(latest)); } catch { /* private mode */ }
+    }
+    clientLog('love_moment.partner_responses_seen', { count: unseenPartnerResponses.length });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, unseenPartnerResponses.length]);
+
+  const openNewestPartnerResponse = () => {
+    const newest = unseenPartnerResponses[0];
+    clientLog('love_moment.partner_responses_banner_tap', { count: unseenPartnerResponses.length });
+    setViewMode('timeline');
+    if (newest?.apiId) {
+      setHighlightRecordApiId(newest.apiId);
+      setScrollToRecordApiId(newest.apiId);
+    }
+  };
 
   // --- 感受小調查 ("剛剛的感覺如何？") -------------------------------------
   // A check-in addressed to me shows as a card above the calendar once it's
@@ -745,37 +848,51 @@ const CalendarView = ({
   const { run: submitRecord, pending: submittingRecord } = useAsyncAction(handleSubmitRecord);
 
   return (
-    <div className="space-y-10">
-      <div className="border-b border-petal-rule pb-7">
-        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-6">
-          <div>
-            <div className="font-body text-[11px] font-medium uppercase tracking-[0.18em] text-petal-muted mb-3">
-              {tr('— A · 記錄', '— A · Records')}
-            </div>
-            <div className="flex items-center gap-2">
-              <h2 className="font-display text-4xl md:text-5xl font-light tracking-tight text-petal-ink leading-[1.05]">
-                {tr('記錄', 'Record')}<em className="not-italic font-light italic text-pink-600">{tr('時光', ' moments')}</em>
-              </h2>
-              <InfoHint viewId="record" />
-            </div>
-            <p className="mt-3 font-body text-sm text-petal-muted leading-relaxed max-w-md">
-              {tr('記下親密時光與心情，月曆會看見你們的節奏。', 'Record intimate moments and moods, and the calendar shows your rhythm.')}
-            </p>
-          </div>
-          <div className="text-left md:text-right font-body text-sm text-petal-muted leading-relaxed">
-            {togetherSince ? (
-              <>
-                <strong className="block text-petal-ink font-display font-semibold text-base tracking-tight mb-0.5">
-                  {daysTogether} days together
-                </strong>
-                {tr('自', 'since ')}{formatChineseDate(togetherSince)}
-              </>
-            ) : (
-              <span className="font-display italic">{tr('— 開始你們的旅程 —', '— Begin your journey —')}</span>
-            )}
-          </div>
+    <div className="space-y-8">
+      {/* One header, not three. The 我們 › 記錄時光 switcher above already names
+          the page, so the old eyebrow + big title + section title only said
+          「記錄」 three times. What's left is the one thing worth a glance (how
+          long you've been together, how many moments you've kept) and the
+          primary action. */}
+      <header className="flex items-end justify-between gap-4 border-b border-petal-rule pb-6" data-testid="records-header">
+        <div className="min-w-0">
+          {togetherSince ? (
+            <>
+              <div className="font-body text-[13px] text-petal-muted flex items-center gap-1.5">
+                {tr('在一起第', 'Together for')}
+                <InfoHint viewId="record" />
+              </div>
+              <p className="font-display text-4xl font-light tracking-tight text-petal-ink leading-none mt-1" data-testid="records-days-together">
+                {daysTogether.toLocaleString()}
+                <span className="font-body text-base text-petal-ink-soft ml-1">{tr('天', daysTogether === 1 ? 'day' : 'days')}</span>
+              </p>
+              <p className="font-body text-[13px] text-petal-muted mt-2">
+                {tr(`${formatShortDate(togetherSince)} 起`, `Since ${formatShortDate(togetherSince)}`)}
+                {intimateRecords.length > 0 && tr(` · 已記錄 ${intimateRecords.length} 次`, ` · ${intimateRecords.length} moments kept`)}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="font-display text-2xl font-light tracking-tight text-petal-ink flex items-center gap-2">
+                {tr('你們的時光', 'Your moments')}
+                <InfoHint viewId="record" />
+              </div>
+              <p className="font-body text-[13px] text-petal-muted mt-1">
+                {intimateRecords.length > 0
+                  ? tr(`已記錄 ${intimateRecords.length} 次`, `${intimateRecords.length} moments kept`)
+                  : tr('留下的每一筆，之後都是你們的回憶', 'Every one you keep becomes a memory')}
+              </p>
+            </>
+          )}
         </div>
-      </div>
+        <button
+          data-testid="add-record-button"
+          onClick={() => openAddModalForDate(todayYmd())}
+          className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-petal-rose-deep text-white font-body text-sm font-medium shadow-sm hover:opacity-90 active:scale-[0.97] transition"
+        >
+          <Plus className="w-4 h-4" strokeWidth={2} /> {tr('記錄今天', 'Record today')}
+        </button>
+      </header>
 
       {pendingCheckin && (
         <MomentCheckinCard
@@ -788,48 +905,46 @@ const CalendarView = ({
         />
       )}
 
-      {/* 一起走過的每一天 — the same records as either a month heatmap or a
-          chronological list. Both modes render in THIS slot (and share the
-          header + 記錄今天 button) so flipping the toggle visibly swaps one view
-          for the other in place, rather than making the calendar vanish and the
-          list appear somewhere far below the stats cards. */}
+      {/* The same records as either a month calendar or a list. Both render
+          in THIS slot so flipping the toggle visibly swaps one for the other in
+          place. The list used to be called 時間軸, which nobody could place;
+          回憶列表 says what it is (every record, newest first) and how it feels. */}
       <div>
-        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mb-5">
-          <div>
-            <h3 className="font-display text-2xl font-medium tracking-tight text-petal-ink">
-              {viewMode === 'calendar' ? (
-                <>{tr('你們的', 'Your ')}<em className="not-italic font-light italic text-pink-600">{tr('節奏', 'rhythm')}</em></>
-              ) : (
-                <>{tr('親密', 'Intimacy')}<em className="not-italic font-light italic text-pink-600">{tr('記錄', ' records')}</em></>
-              )}
-            </h3>
-            <p className="mt-1 font-body text-sm text-petal-muted">
-              {viewMode === 'calendar'
-                ? tr('點任一天看節奏、記錄心情或新增紀錄', 'Tap any day to see the rhythm, log how you feel, or add a record')
-                : tr(`一起走過的每一天，共 ${intimateRecords.length} 次`, `Every day you've shared, ${intimateRecords.length} times in all`)}
-            </p>
-          </div>
+        {unseenPartnerResponses.length > 0 && viewMode === 'calendar' && (
           <button
-            data-testid="add-record-button"
-            onClick={() => openAddModalForDate(todayYmd())}
-            className="self-start sm:self-auto inline-flex items-center gap-1.5 px-5 py-2.5 bg-petal-ink text-petal-cream rounded-md font-display italic text-base hover:bg-pink-700 transition-colors"
+            type="button"
+            data-testid="partner-responses-banner"
+            onClick={openNewestPartnerResponse}
+            className="mb-4 flex w-full items-center gap-3 rounded-2xl border border-petal-rose-soft bg-petal-rose-soft/40 px-4 py-3 text-left transition-colors hover:border-petal-rose"
           >
-            <span className="text-lg leading-none">{tr('＋', '+')}</span> {tr('記錄今天', 'Record today')}
+            <span aria-hidden className="text-2xl leading-none">
+              {reactionMeta(unseenPartnerResponses[0].partnerResponse?.reaction)?.emoji ?? '💌'}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-body text-sm font-medium text-petal-ink">
+                {tr(
+                  `${unseenPartnerResponses[0].partnerResponse?.nickname || partnerNickname} 回應了 ${unseenPartnerResponses.length} 則記錄`,
+                  `${unseenPartnerResponses[0].partnerResponse?.nickname || partnerNickname} responded to ${unseenPartnerResponses.length} ${unseenPartnerResponses.length === 1 ? 'record' : 'records'}`,
+                )}
+              </span>
+              <span className="block font-body text-xs text-petal-ink-soft mt-0.5">{tr('點這裡看看 TA 說了什麼', 'Tap to see what they said')}</span>
+            </span>
+            <ChevronRight className="w-4 h-4 text-petal-rose-deep shrink-0" strokeWidth={1.75} />
           </button>
-        </div>
+        )}
 
-        <div className="inline-flex rounded-full border border-petal-rule overflow-hidden mb-5" role="tablist" aria-label={tr("檢視方式", 'View')}>
+        <div className="grid grid-cols-2 rounded-full border border-petal-rule bg-white p-1 mb-3" role="tablist" aria-label={tr('檢視方式', 'View')}>
           <button
             type="button"
             role="tab"
             aria-selected={viewMode === 'calendar'}
             data-testid="us-view-toggle-calendar"
             onClick={() => setViewMode('calendar')}
-            className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium transition-colors ${
-              viewMode === 'calendar' ? 'bg-petal-ink text-petal-cream' : 'bg-transparent text-petal-ink-soft hover:text-petal-ink'
+            className={`inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+              viewMode === 'calendar' ? 'bg-petal-ink text-petal-cream' : 'text-petal-ink-soft hover:text-petal-ink'
             }`}
           >
-            <LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.5} /> {tr('月曆', 'Calendar')}
+            <CalendarDays className="w-4 h-4" strokeWidth={1.5} /> {tr('月曆', 'Calendar')}
           </button>
           <button
             type="button"
@@ -837,13 +952,26 @@ const CalendarView = ({
             aria-selected={viewMode === 'timeline'}
             data-testid="us-view-toggle-timeline"
             onClick={() => setViewMode('timeline')}
-            className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium border-l border-petal-rule transition-colors ${
-              viewMode === 'timeline' ? 'bg-petal-ink text-petal-cream' : 'bg-transparent text-petal-ink-soft hover:text-petal-ink'
+            className={`relative inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+              viewMode === 'timeline' ? 'bg-petal-ink text-petal-cream' : 'text-petal-ink-soft hover:text-petal-ink'
             }`}
           >
-            <ListTree className="w-3.5 h-3.5" strokeWidth={1.5} /> {tr('時間軸', 'Timeline')}
+            <List className="w-4 h-4" strokeWidth={1.5} /> {tr('回憶列表', 'Memories')}
+            {unseenPartnerResponses.length > 0 && viewMode !== 'timeline' && (
+              <span
+                data-testid="partner-responses-badge"
+                className="ml-0.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-petal-rose-deep px-1 font-body text-[10px] font-semibold text-white"
+              >
+                {unseenPartnerResponses.length}
+              </span>
+            )}
           </button>
         </div>
+        <p className="font-body text-xs text-petal-muted mb-4">
+          {viewMode === 'calendar'
+            ? tr('點任一天看節奏、記下心情或補一筆記錄', 'Tap any day to see the rhythm, log how you feel, or add a record')
+            : tr('最新的在最上面。按「回應」讓 TA 知道你的感覺', 'Newest first. Tap React to tell your partner how it felt')}
+        </p>
 
         {viewMode === 'calendar' && (
         <div className="bg-white rounded-md border border-petal-rule p-5 sm:p-6">
@@ -864,13 +992,12 @@ const CalendarView = ({
         </div>
         )}
 
-        {/* Record List — the Timeline view: it's already reverse-chronological. */}
+        {/* Record List — the 回憶列表 view: it's already reverse-chronological. */}
         {viewMode === 'timeline' && (
         <div>
-          {/* The section header above already names this view and its count. */}
-          {/* Taller than it used to be: each row now carries a 快速回應 strip
-              (~190px vs ~130px), and at 28rem only two records stayed in view. */}
-          <div className="max-h-[36rem] overflow-y-auto overflow-x-hidden">
+          {/* Taller than it used to be: each row carries a 回應 bar, and at
+              28rem only two records stayed in view. */}
+          <div className="max-h-[40rem] overflow-y-auto overflow-x-hidden">
             {(() => {
               const filtered = intimateRecords
                 .slice()
@@ -880,25 +1007,30 @@ const CalendarView = ({
                 // next item. Show how many days apart it was from that one.
                 const prev = filtered[idx + 1];
                 const gapDays = prev ? daysBetweenYmd(record.date, prev.date) : null;
+                const responseIsNew = listNewSince !== null && partnerResponseAt(record) > listNewSince;
                 return (
                 <article
                   key={record.id}
                   data-record-api-id={record.apiId}
                   data-testid={`timeline-record-${record.apiId ?? record.id}`}
                   onClick={() => showRecordDetails(record.id)}
-                  className={`group grid grid-cols-[40px_1fr_auto] gap-5 py-5 cursor-pointer hover:bg-petal-cream-2/40 -mx-2 px-2 transition-colors ${
+                  className={`group grid grid-cols-[28px_1fr_auto] gap-3 py-5 cursor-pointer hover:bg-petal-cream-2/40 -mx-2 px-2 transition-colors ${
                     idx === 0 ? '' : 'border-t border-petal-rule-soft'
                   } ${highlightRecordApiId && record.apiId === highlightRecordApiId ? 'bg-petal-cream-2 ring-2 ring-petal-rose/60 rounded-md' : ''}`}
                 >
-                  <div className="text-base opacity-70 saturate-75 mt-1 text-center leading-none">
+                  <div className="text-xl mt-0.5 text-center leading-none" aria-hidden>
                     {record.mood}
                   </div>
                   <div className="min-w-0">
-                    <div className="font-display italic font-light text-sm text-petal-muted mb-1">
-                      {record.date} · {record.time}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-body text-[13px] text-petal-muted mb-1">
+                      <span>{formatRecordDate(record.date)} · {record.time}</span>
                       {gapDays !== null && (
-                        <span className="text-petal-rose-deep" data-testid="intimacy-gap-days">
-                          {' '}{tr('· 距上次相隔', '·  ')} {gapDays} {tr('天', ' days since the last')}
+                        <span
+                          className="rounded-full bg-petal-cream-2 px-2 py-px text-[11px] text-petal-ink-soft"
+                          data-testid="intimacy-gap-days"
+                          title={tr('和上一次相隔的天數', 'Days since the previous one')}
+                        >
+                          {gapDays === 0 ? tr('同一天', 'same day') : tr(`隔 ${gapDays} 天`, `${gapDays} ${gapDays === 1 ? 'day' : 'days'} later`)}
                         </span>
                       )}
                     </div>
@@ -941,16 +1073,17 @@ const CalendarView = ({
                         className="mt-3 w-24 h-24 rounded-md object-contain bg-petal-cream-2 border border-petal-rule"
                       />
                     )}
-                    {/* One tap is all it takes to answer a record — no need to
-                        open it first. The four words stop propagation so the
-                        row's own onClick doesn't fire; everything else here still
-                        opens the record. */}
+                    {/* Answer a record right from the list: 回應 opens the emoji
+                        tray, 說一句 opens the record with the note editor ready.
+                        Both stop propagation; everything else opens the record. */}
                     <MomentResponseBar
                       record={record}
                       partnerConnected={authState.partnerConnected}
                       partnerNickname={partnerNickname}
                       variant="row"
                       onRespond={setRecordResponse}
+                      onOpenNote={() => showRecordDetails(record.id, { focusNote: true })}
+                      partnerResponseIsNew={responseIsNew}
                       timezone={primaryTimezone}
                     />
                   </div>

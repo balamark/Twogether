@@ -132,7 +132,7 @@ test.describe('guest mode', () => {
     await expect(card).toHaveCount(0);
     // Saved in the background after the card closes (optimistic, §R7).
     const saved = () => page.evaluate((k) => JSON.parse(sessionStorage.getItem(k) || '{}')
-      .love_moments.find((m: { id: string }) => m.id === 'gm-1').my_checkin, DB_KEY);
+      .love_moments.find((m: { id: string }) => m.id === '00000001-9e57-4000-8000-000000000000').my_checkin, DB_KEY);
     await expect.poll(saved).toMatchObject({ satisfaction: 5, liked: ['foreplay'], timing: 'perfect' });
 
     // Stats follow the calendar's month. The rated moment is seeded 2 days
@@ -141,7 +141,7 @@ test.describe('guest mode', () => {
     const stats = page.getByTestId('intimacy-month-stats');
     const momentMonth = await page.evaluate((k) => {
       const d = new Date(JSON.parse(sessionStorage.getItem(k) || '{}')
-        .love_moments.find((m: { id: string }) => m.id === 'gm-1').moment_date);
+        .love_moments.find((m: { id: string }) => m.id === '00000001-9e57-4000-8000-000000000000').moment_date);
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     }, DB_KEY);
     if ((await stats.getAttribute('data-month')) !== momentMonth) {

@@ -61,7 +61,10 @@ function seedMoments(): Row[] {
     6: { mine: answered(4, ['closeness'], 'earlier', null, iso(40, 2, 0)) },
   };
   return rows.map(([days, who, type, notes, location, description, hour, minute, duration], i) => ({
-    id: `gm-${i + 1}`,
+    // UUID-shaped with a distinct leading hex block: the app derives each
+    // record's local id from the first 8 hex digits (transformApiRecord), so
+    // 'gm-1' style ids all became NaN and every sample record shared one id.
+    id: `${(i + 1).toString(16).padStart(8, '0')}-9e57-4000-8000-000000000000`,
     moment_date: iso(days, hour, minute),
     created_at: iso(days, hour, minute),
     notes,
@@ -71,8 +74,15 @@ function seedMoments(): Row[] {
     activity_type: type,
     coins_earned: 10,
     recorded_by: who === ME ? me() : partner(),
-    my_response: null,
-    partner_response: who === ME && i === 1 ? { reaction: 'love', note: tr('下次再去！', 'Let\'s go again!'), updated_at: iso(days, 23) } : null,
+    // Both directions of 回應, so the 回憶列表 shows what answering looks like:
+    // 阿哲 answered two of the visitor's records (the recent one is fresh enough
+    // to light up the 「阿哲 回應了」 banner), and the visitor answered his sea trip.
+    my_response: i === 4 ? { reaction: 'memorable', note: null, nickname: guestNickname(), updated_at: iso(18, 21) } : null,
+    partner_response: who === ME && i === 1
+      ? { reaction: 'love', note: tr('下次再去！', 'Let\'s go again!'), nickname: guestPartnerNickname(), updated_at: iso(days, 23) }
+      : who === ME && i === 3
+        ? { reaction: 'hug', note: null, nickname: guestPartnerNickname(), updated_at: iso(10, 8) }
+        : null,
     my_checkin: checkins[i]?.mine ?? null,
     partner_checkin: checkins[i]?.theirs ?? null,
   }));
@@ -296,4 +306,4 @@ export function buildSeed(): GuestDb {
     feedback_mine: [],
   };
 }
-buildSeed.VERSION = 6;
+buildSeed.VERSION = 7;

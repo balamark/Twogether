@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test';
 
 // UI smoke for 親密記錄・快速回應:
-//  1. every record carries a chip row, and tapping one writes it through
-//  2. tapping a chip does NOT open the detail modal (the row itself is
-//     clickable, so each control has to stop propagation)
+//  1. every record carries a 回應 button that opens an emoji tray, and tapping
+//     a reaction writes it through and shows on the button
+//  2. tapping 回應 or a reaction does NOT open the detail modal (the row
+//     itself is clickable, so each control has to stop propagation)
 //  3. an existing response from the other half shows on the row
 //  4. a failed write rolls the chip back and raises a toast
 //  5. an unpaired user gets the three-part gate instead of dead chips
@@ -127,11 +128,17 @@ const openRecords = async (page: import('@playwright/test').Page) => {
   await page.goto('/');
   await page.waitForLoadState('domcontentloaded');
   await page.getByTestId('nav-tab-us').click();
-  // 我們 is a hub now; the 記錄時光 calendar (and its 快速回應 Timeline strip) is
-  // one tap down.
+  // 我們 is a hub now; the 記錄時光 calendar (and its 回憶列表 with the 回應
+  // bar) is one tap down.
   await page.getByTestId('us-calendar-entry').click();
   await page.getByTestId('us-view-toggle-timeline').click();
-  await expect(page.getByTestId(`moment-reaction-love-${localId(THEIRS)}`)).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId(`moment-react-open-${localId(THEIRS)}`)).toBeVisible({ timeout: 15000 });
+};
+
+// The reactions live in a tray behind the 回應 button, like a Facebook picker.
+const openTray = async (page: import('@playwright/test').Page, uuid: string) => {
+  await page.getByTestId(`moment-react-open-${localId(uuid)}`).click();
+  await expect(page.getByTestId(`moment-reaction-tray-${localId(uuid)}`)).toBeVisible();
 };
 
 test.describe('親密記錄 — 快速回應', () => {
@@ -155,12 +162,23 @@ test.describe('親密記錄 — 快速回應', () => {
 
     await openRecords(page);
 
+    const button = page.getByTestId(`moment-react-open-${localId(THEIRS)}`);
+    await expect(button).toContainText('回應');
+    await openTray(page, THEIRS);
+
     const chip = page.getByTestId(`moment-reaction-love-${localId(THEIRS)}`);
     await expect(chip).toHaveAttribute('aria-pressed', 'false');
 
     await chip.click();
-    await expect(chip).toHaveAttribute('aria-pressed', 'true');
+    // The tray closes and the button itself now says what you sent.
+    await expect(page.getByTestId(`moment-reaction-tray-${localId(THEIRS)}`)).toHaveCount(0);
+    await expect(button).toContainText('❤️');
+    await expect(button).toContainText('愛你');
     await expect.poll(() => sentBody).toEqual({ reaction: 'love' });
+
+    // Reopening shows the chosen one pressed.
+    await openTray(page, THEIRS);
+    await expect(chip).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('tapping a chip does not open the record detail modal', async ({ page }) => {
@@ -176,6 +194,7 @@ test.describe('親密記錄 — 快速回應', () => {
     );
 
     await openRecords(page);
+    await openTray(page, THEIRS);
     await page.getByTestId(`moment-reaction-hug-${localId(THEIRS)}`).click();
 
     // The detail variant only renders inside the modal, so its absence proves
@@ -214,11 +233,14 @@ test.describe('親密記錄 — 快速回應', () => {
     );
 
     await openRecords(page);
+    await openTray(page, THEIRS);
 
-    const chip = page.getByTestId(`moment-reaction-fire-${localId(THEIRS)}`);
-    await chip.click();
-    await expect(chip).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId(`moment-reaction-fire-${localId(THEIRS)}`).click();
     await expect(page.getByText('回應沒有送出')).toBeVisible();
+    // Rolled back: the button is the plain 回應 again, not 意猶未盡.
+    const button = page.getByTestId(`moment-react-open-${localId(THEIRS)}`);
+    await expect(button).toContainText('回應');
+    await expect(button).not.toContainText('意猶未盡');
   });
 
   test('an unpaired user gets the gate, not dead chips', async ({ page }) => {
@@ -233,10 +255,57 @@ test.describe('親密記錄 — 快速回應', () => {
 
     // Solo mode only ever shows the user's own records.
     await expect(page.getByText('記錄 aaaa')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByTestId(`moment-reaction-love-${localId(MINE)}`)).toHaveCount(0);
+    await expect(page.getByTestId(`moment-react-open-${localId(MINE)}`)).toHaveCount(0);
 
     await page.getByText('記錄 aaaa').click();
     await expect(page.getByTestId(`moment-response-gate-${localId(MINE)}`)).toContainText('還沒配對');
     await expect(page.getByTestId(`moment-response-invite-${localId(MINE)}`)).toBeVisible();
+  });
+
+  test("說一句 opens the record with the note editor ready", async ({ page }) => {
+    test.setTimeout(60000);
+    await seedAuth(true)(page);
+    await openRecords(page);
+
+    await page.getByTestId(`moment-note-shortcut-${localId(THEIRS)}`).click();
+    await expect(page.getByTestId(`moment-response-detail-${localId(THEIRS)}`)).toBeVisible();
+    await expect(page.getByTestId(`moment-note-input-${localId(THEIRS)}`)).toBeFocused();
+  });
+
+  test('a fresh partner response is announced on the calendar and the tab', async ({ page }) => {
+    test.setTimeout(60000);
+    await seedAuth(true)(page);
+    // Same records, but the partner's answer on MINE came an hour ago, so it
+    // counts as new. Registered after seedAuth, so it wins.
+    const fresh = MOMENTS.map((m, i) => (i === 0
+      ? { ...m, partner_response: { ...m.partner_response!, updated_at: new Date(Date.now() - 3600_000).toISOString() } }
+      : m));
+    await page.route('**/api/love-moments**', async (route) => {
+      if (route.request().method() === 'GET' && /\/api\/love-moments(\?[^/]*)?$/.test(route.request().url())) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, love_moments: fresh, total: fresh.length, page: 1, limit: 20 }),
+        });
+      }
+      return route.fallback();
+    });
+    await page.goto('/');
+    await page.waitForLoadState('domcontentloaded');
+    await page.getByTestId('nav-tab-us').click();
+    await page.getByTestId('us-calendar-entry').click();
+
+    const banner = page.getByTestId('partner-responses-banner');
+    await expect(banner).toContainText('B 回應了 1 則記錄', { timeout: 15000 });
+    await expect(page.getByTestId('partner-responses-badge')).toHaveText('1');
+
+    // Tapping it lands on the list, on that record, with the reply marked 新.
+    await banner.click();
+    await expect(page.getByTestId(`moment-response-partner-${localId(MINE)}`)).toContainText('新');
+    await expect(page.getByTestId('partner-responses-badge')).toHaveCount(0);
+
+    // Seen now: back on the calendar there is no banner.
+    await page.getByTestId('us-view-toggle-calendar').click();
+    await expect(banner).toHaveCount(0);
   });
 });

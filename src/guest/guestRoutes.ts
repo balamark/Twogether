@@ -63,6 +63,10 @@ const P = (pattern: string) =>
 
 const ok = (extra: Row = {}) => ({ success: true, ...extra });
 
+// A record id the app can hex-parse (see transformApiRecord), for the rare save
+// that arrives without a client_id.
+const uuidLike = () => 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => ((Math.random() * 16) | 0).toString(16));
+
 // ── derived views ────────────────────────────────────────────────────────────
 function eventView(e: Row, withMessages = true): Row {
   const messages = (e.messages as Row[]) || [];
@@ -226,7 +230,8 @@ export const ROUTES: GuestRoute[] = [
     const existing = clientId ? t(db, 'love_moments').find((x) => x.id === clientId) : undefined;
     if (existing) return ok({ deduped: true, message: tr('已記錄', 'Saved'), love_moment: existing });
     const row: Row = {
-      id: clientId || gid('gm'), moment_date: str(body.moment_date) || now(), created_at: now(), notes: body.notes ?? '',
+      // UUID-shaped, like the server's: the app derives local ids from the hex.
+      id: clientId || uuidLike(), moment_date: str(body.moment_date) || now(), created_at: now(), notes: body.notes ?? '',
       description: body.description ?? '', duration: body.duration ?? '', location: body.location ?? '',
       roleplay_script: body.roleplay_script ?? '', activity_type: body.activity_type ?? 'intimate', coins_earned: 10,
       recorded_by: { id: ME, nickname: guestNickname() }, my_response: null, partner_response: null,
@@ -242,6 +247,22 @@ export const ROUTES: GuestRoute[] = [
   { method: 'delete', re: P('/love-moments/:id'), handler: ({ db, params }) => {
     db.love_moments = t(db, 'love_moments').filter((x) => x.id !== params.id);
     return ok();
+  } },
+  // 快速回應 — same toggle rules as routes/love-moments.js PUT /:id/response:
+  // the same reaction again takes it back, an empty note clears it.
+  { method: 'put', re: P('/love-moments/:id/response'), handler: ({ db, params, body }) => {
+    const m = t(db, 'love_moments').find((x) => x.id === params.id);
+    if (!m) throw new GuestError(404, tr('找不到這則記錄，它可能已經被刪除了。', 'We couldn\'t find this record. It may have been deleted.'), 'LOVE_MOMENT_NOT_FOUND');
+    const cur = (m.my_response as Row | null) || { reaction: null, note: null };
+    let reaction = cur.reaction ?? null;
+    if (Object.prototype.hasOwnProperty.call(body, 'reaction')) {
+      const next = body.reaction ? str(body.reaction) : null;
+      reaction = next === null || next === cur.reaction ? null : next;
+    }
+    let note = cur.note ?? null;
+    if (Object.prototype.hasOwnProperty.call(body, 'note')) note = str(body.note).trim().slice(0, 80) || null;
+    m.my_response = reaction === null && note === null ? null : { reaction, note, nickname: guestNickname(), updated_at: now() };
+    return ok({ my_response: m.my_response, partner_response: m.partner_response ?? null });
   } },
   // 感受小調查 — stays in the tab like everything else; nothing leaves the browser.
   { method: 'put', re: P('/love-moments/:id/checkin'), handler: ({ db, params, body }) => {
