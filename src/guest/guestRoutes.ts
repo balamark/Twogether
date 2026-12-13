@@ -822,7 +822,7 @@ export const ROUTES: GuestRoute[] = [
     const limit = Number(query.get('limit')) || 30;
     const list = t(db, 'marketplace_scripts')
       .filter((m) => !category || m.category === category)
-      .filter((m) => !q || [m.title, m.scenario, m.location].some((f) => str(f).toLowerCase().includes(q)))
+      .filter((m) => !q || [m.title, m.scenario, m.location, m.productCode].some((f) => str(f).toLowerCase().includes(q)))
       .sort((a, b) =>
         sort === 'recent' ? Date.parse(str(b.createdAt)) - Date.parse(str(a.createdAt))
         : sort === 'popular' ? Number(b.ratingCount) - Number(a.ratingCount)

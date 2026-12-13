@@ -17,6 +17,7 @@ const {
   createMediaMulter,
   wrapMulterErrors,
 } = require('../lib/media-upload');
+const { normalizeProductCode, normalizeTrailerUrl } = require('../lib/scriptVideoRef');
 
 const router = express.Router();
 
@@ -116,6 +117,39 @@ function normalizeTags(input) {
   }
 }
 
+// 番號 / 預告片連結 from the request body. Only fields present in the body are
+// returned, so a PUT that omits them leaves the stored values alone; an empty
+// string clears one. On a bad value returns { error } with a specific
+// message and error_code for the form to show.
+function readVideoRef(reqBody) {
+  const out = {};
+  for (const [key, normalize] of [
+    ['productCode', normalizeProductCode],
+    ['trailerUrl', normalizeTrailerUrl],
+  ]) {
+    if (reqBody[key] === undefined) continue;
+    const result = normalize(reqBody[key]);
+    if (result.error) return { error: { field: key, ...result.error } };
+    out[key] = result.value;
+  }
+  return { value: out };
+}
+
+function rejectVideoRef(res, userId, scriptId, error) {
+  logInfo('custom_scripts.video_ref_invalid', {
+    userId,
+    scriptId: scriptId || null,
+    field: error.field,
+    error_code: error.error_code,
+  });
+  return res.status(400).json({
+    success: false,
+    message: error.message,
+    error_code: error.error_code,
+    errors: [{ path: error.field, msg: error.message }],
+  });
+}
+
 // All custom script routes require authentication
 router.use(authenticateToken);
 
@@ -136,7 +170,8 @@ router.get('/', async (req, res) => {
     const scriptsResult = await db.query(`
       SELECT
         id, title, category, scenario, location, content, tags, duration,
-        thumbnail_url, is_public, created_by, created_at, updated_at
+        thumbnail_url, is_public, created_by, created_at, updated_at,
+        product_code, trailer_url
       FROM custom_scripts
       WHERE couple_id = $1 OR (couple_id IS NULL AND created_by = $2)
       ORDER BY created_at DESC
@@ -155,6 +190,8 @@ router.get('/', async (req, res) => {
         category: script.category,
         scenario: script.scenario,
         location: script.location,
+        productCode: script.product_code || null,
+        trailerUrl: script.trailer_url || null,
         script: script.content, // Map content to script for frontend compatibility
         tags: script.tags || [],
         duration: script.duration || '15-30分鐘',
@@ -230,6 +267,10 @@ router.post('/', scriptPhotoUpload, [
     const location = (req.body.location || '').trim() || null;
     const tags = normalizeTags(req.body.tags);
     const userId = req.user.id;
+    const videoRef = readVideoRef(req.body);
+    if (videoRef.error) return rejectVideoRef(res, userId, null, videoRef.error);
+    const productCode = videoRef.value.productCode ?? null;
+    const trailerUrl = videoRef.value.trailerUrl ?? null;
     // Default to public — marketplace opt-out is per-script. Multipart sends
     // the field as the string 'false'; treat both literals correctly.
     const isPublic = req.body.isPublic === undefined
@@ -257,6 +298,8 @@ router.post('/', scriptPhotoUpload, [
       photoBytes: photoFiles.reduce((n, f) => n + (f.size || 0), 0),
       titleLen: (title || '').length,
       contentLen: (content || '').length,
+      hasProductCode: !!productCode,
+      hasTrailerUrl: !!trailerUrl,
     });
 
     // Per-script photo cap. Specific message + error_code so the UI can surface
@@ -308,10 +351,13 @@ router.post('/', scriptPhotoUpload, [
     // Insert custom script
     const scriptResult = await db.query(`
       INSERT INTO custom_scripts (
-        couple_id, title, category, scenario, location, content, tags, duration, created_by, thumbnail_url, is_public
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-      RETURNING id, title, category, scenario, location, content, tags, duration, thumbnail_url, is_public, created_by, created_at
-    `, [coupleId, title, category, scenario, location, content, JSON.stringify(tags), duration, userId, thumbnailUrl, isPublic]);
+        couple_id, title, category, scenario, location, content, tags, duration, created_by, thumbnail_url, is_public,
+        product_code, trailer_url
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      RETURNING id, title, category, scenario, location, content, tags, duration, thumbnail_url, is_public, created_by, created_at,
+        product_code, trailer_url
+    `, [coupleId, title, category, scenario, location, content, JSON.stringify(tags), duration, userId, thumbnailUrl, isPublic,
+      productCode, trailerUrl]);
 
     const script = scriptResult.rows[0];
 
@@ -341,6 +387,8 @@ router.post('/', scriptPhotoUpload, [
         category: script.category,
         scenario: script.scenario,
         location: script.location,
+        productCode: script.product_code || null,
+        trailerUrl: script.trailer_url || null,
         script: script.content,
         tags: Array.isArray(script.tags) ? script.tags : JSON.parse(script.tags || '[]'),
         duration: script.duration,
@@ -421,6 +469,12 @@ router.put('/:id', scriptPhotoUpload, [
       updates.location = (updates.location || '').trim() || null;
     }
 
+    // 番號 / 預告片連結: only the keys present in the body are written.
+    const videoRef = readVideoRef(req.body);
+    if (videoRef.error) return rejectVideoRef(res, userId, scriptId, videoRef.error);
+    delete updates.productCode;
+    delete updates.trailerUrl;
+
     // Verify script ownership - check if user created it or is in the couple
     const scriptResult = await db.query(`
       SELECT cs.*
@@ -496,6 +550,17 @@ router.put('/:id', scriptPhotoUpload, [
       }
     });
 
+    if (videoRef.value.productCode !== undefined) {
+      updateFields.push(`product_code = $${paramIndex}`);
+      updateValues.push(videoRef.value.productCode);
+      paramIndex++;
+    }
+    if (videoRef.value.trailerUrl !== undefined) {
+      updateFields.push(`trailer_url = $${paramIndex}`);
+      updateValues.push(videoRef.value.trailerUrl);
+      paramIndex++;
+    }
+
     // When rebuilding the photo set, sync thumbnail_url to the new cover —
     // including null when the user cleared every photo.
     if (rebuildPhotos) {
@@ -520,7 +585,8 @@ router.put('/:id', scriptPhotoUpload, [
       UPDATE custom_scripts
       SET ${updateFields.join(', ')}
       WHERE id = $${paramIndex}
-      RETURNING id, title, category, scenario, location, content, tags, duration, thumbnail_url, is_public, created_by, created_at, updated_at
+      RETURNING id, title, category, scenario, location, content, tags, duration, thumbnail_url, is_public, created_by, created_at, updated_at,
+        product_code, trailer_url
     `;
 
     const updatedResult = await db.query(updateQuery, updateValues);
@@ -552,6 +618,8 @@ router.put('/:id', scriptPhotoUpload, [
         category: script.category,
         scenario: script.scenario,
         location: script.location,
+        productCode: script.product_code || null,
+        trailerUrl: script.trailer_url || null,
         script: script.content,
         tags: Array.isArray(script.tags) ? script.tags : JSON.parse(script.tags || '[]'),
         duration: script.duration,

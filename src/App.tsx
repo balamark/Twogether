@@ -161,6 +161,10 @@ export interface RoleplayScript {
   scenario: string;
   /** Scenario location (場景地點), e.g. 教室、辦公室 — filterable. */
   location?: string | null;
+  /** 番號 of the video the script is based on. */
+  productCode?: string | null;
+  /** http(s) trailer link, opened in a new tab. */
+  trailerUrl?: string | null;
   image?: string;
   script: string;
   isCustom?: boolean;
@@ -179,6 +183,8 @@ interface ApiCustomScript {
   category?: RoleplayScript['category'];
   scenario?: string;
   location?: string | null;
+  productCode?: string | null;
+  trailerUrl?: string | null;
   script?: string;
   content?: string;
   tags?: string[];
@@ -1785,6 +1791,8 @@ const LoveTimeApp = () => {
             category: script.category || 'romantic',
             scenario: script.scenario || '',
             location: script.location,
+            productCode: script.productCode ?? null,
+            trailerUrl: script.trailerUrl ?? null,
             script: script.script || script.content || '',
             tags: script.tags || [],
             duration: script.duration,
@@ -2256,6 +2264,7 @@ const LoveTimeApp = () => {
     photos?: File[],
     isPublic: boolean = true,
     location?: string,
+    videoRef?: { productCode?: string; trailerUrl?: string },
   ) => {
     try {
       // Create script via backend API. Content is stored raw (placeholder
@@ -2266,6 +2275,8 @@ const LoveTimeApp = () => {
         category,
         scenario,
         location,
+        productCode: videoRef?.productCode,
+        trailerUrl: videoRef?.trailerUrl,
         content,
         tags,
         duration: tr('15-30分鐘', '15–30 min'),
@@ -2281,6 +2292,8 @@ const LoveTimeApp = () => {
         category: typedScript.category || category,
         scenario: typedScript.scenario || scenario,
         location: typedScript.location ?? location,
+        productCode: typedScript.productCode ?? videoRef?.productCode ?? null,
+        trailerUrl: typedScript.trailerUrl ?? videoRef?.trailerUrl ?? null,
         script: typedScript.script || typedScript.content || content,
         tags: typedScript.tags || tags,
         duration: typedScript.duration || tr('15-30分鐘', '15–30 min'),
@@ -2319,6 +2332,8 @@ const LoveTimeApp = () => {
           category,
           scenario,
           location: location ?? '',
+          productCode: videoRef?.productCode ?? '',
+          trailerUrl: videoRef?.trailerUrl ?? '',
           content,
           tags: tags.join(', '),
           isPublic,
@@ -2357,6 +2372,8 @@ const LoveTimeApp = () => {
       category: 'romantic' | 'adventurous' | 'school' | 'bold';
       scenario: string;
       location?: string;
+      productCode?: string;
+      trailerUrl?: string;
       content: string;
       tags: string[];
       photos?: File[];
@@ -2370,6 +2387,8 @@ const LoveTimeApp = () => {
         category: updates.category,
         scenario: updates.scenario,
         location: updates.location,
+        productCode: updates.productCode,
+        trailerUrl: updates.trailerUrl,
         content: updates.content,
         tags: updates.tags,
         photos: updates.photos,
@@ -2387,6 +2406,8 @@ const LoveTimeApp = () => {
                 category: typedScript.category || updates.category,
                 scenario: typedScript.scenario || updates.scenario,
                 location: typedScript.location ?? updates.location ?? s.location,
+                productCode: typedScript.productCode !== undefined ? typedScript.productCode : (updates.productCode ?? s.productCode),
+                trailerUrl: typedScript.trailerUrl !== undefined ? typedScript.trailerUrl : (updates.trailerUrl ?? s.trailerUrl),
                 script: typedScript.script || typedScript.content || updates.content,
                 tags: typedScript.tags || updates.tags,
                 // Server returns canonical photos + cover; fall back to existing

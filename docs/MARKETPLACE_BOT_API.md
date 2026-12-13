@@ -64,6 +64,8 @@ There is no separate marketplace table, and no columns for acts, role names, int
 | `location` | `custom_scripts.location` (optional, ≤150). |
 | `duration` | `custom_scripts.duration`. Omitted → `15-30分鐘`, the in-app default. |
 | `coverImageUrl` | `thumbnail_url` and the first `custom_script_photos` row. Stored as the URL; the server does not download it. `http` or `https` only. Send `null` on a re-upload to clear it. Omit the field to leave the current cover. |
+| `productCode` | `custom_scripts.product_code` (番號, e.g. `JUR-925`). Optional, ≤60, letters/numbers/spaces/`.`/`_`/`-`. Shown as a chip on the script page and matched by marketplace search. Omit on a re-upload to keep the stored value; send `null` or `""` to clear it. |
+| `trailerUrl` | `custom_scripts.trailer_url` (預告片連結). Optional `http`/`https` URL, ≤2000, no username or password. The script page shows 「觀看預告片」, which opens it in a new tab; the server never fetches it. Omit on a re-upload to keep it; `null` or `""` clears it. |
 | `publish` | `custom_scripts.is_public`. Omitted → `true`, which is also the in-app default, so the script is on the marketplace. `false` saves a draft (not listed, detail URL 404s until you publish). |
 | `sourceKey` | `custom_scripts.source_key`. Optional. Same key updates that row (ratings and favorites stay) instead of inserting another. Identical content returns 200 and does not write. Omit it to always create a new script. |
 
@@ -89,6 +91,8 @@ Every bot script is tagged `18+` (and `強度:清淡|中等|露骨|激烈`). Vie
 | `safewordNotes` | 1500 |
 | `coverImageUrl` | 6000 |
 | `sourceKey` | 360 |
+| `productCode` | 60 |
+| `trailerUrl` | 2000 |
 | rendered `content` | 150000 |
 
 Bot uploads do **not** count toward the author's free-tier custom-script quota.
@@ -107,6 +111,8 @@ Bot uploads do **not** count toward the author's free-tier custom-script quota.
   "location": "後台",
   "duration": "20-30分鐘",
   "coverImageUrl": "https://example.com/covers/backstage.jpg",
+  "productCode": "JUR-925",
+  "trailerUrl": "https://example.com/trailers/jur-925",
   "safewordNotes": "紅燈就停，黃燈放慢。",
   "roleA": { "name": "小安", "description": "興奮的粉絲", "gender": "female" },
   "roleB": { "name": "阿哲", "description": "剛下台的偶像", "gender": "male" },
@@ -160,12 +166,16 @@ Bot uploads do **not** count toward the author's free-tier custom-script quota.
   "url": "https://twogether.fun/?market=8f1c2c2e-3b4a-4d5e-9f60-112233445566",
   "published": true,
   "sourceKey": "2026-11-23-JUR-925",
+  "productCode": "JUR-925",
+  "trailerUrl": "https://example.com/trailers/jur-925",
   "author": { "id": "…", "nickname": "Twogether" },
   "message": "劇本已發布到創作市集"
 }
 ```
 
 `url` opens the marketplace detail after the visitor signs in (`?market=<uuid>`). Drafts (`published: false`) use the same URL shape but are not listed until `publish` is true.
+
+`productCode` / `trailerUrl` in the response are the values now stored on the row (including ones kept from an earlier upload).
 
 Validation failures are **400** `BOT_SCRIPT_INVALID` with `message` (what to fix) and `errors: [{ field, message }]`. A `sourceKey` that already belongs to a different user is **409** `BOT_SOURCE_KEY_OWNED`.
 
@@ -182,7 +192,7 @@ Re-send the same file with the same `sourceKey` to update, or to no-op when noth
 
 ## After merging
 
-Deploy to `main` runs migration **119** (`custom_scripts.source_key`) before the new version goes live, then redeploys App Engine. You still need to:
+Deploy to `main` runs migrations **119** (`custom_scripts.source_key`) and **124** (`product_code`, `trailer_url`) before the new version goes live, then redeploys App Engine. You still need to:
 
 1. Confirm GitHub secret `MARKETPLACE_BOT_API_KEY` is set. The author defaults to `wangmark510@gmail.com`, who must exist in the production database.
 2. Let that deploy finish — or re-run it — so the key is actually on the instance.

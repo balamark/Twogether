@@ -35,6 +35,52 @@ test.describe('Custom scripts API', () => {
     await ctx.dispose();
   });
 
+  test('saves 番號 and 預告片連結, rejects a bad link with its own code, and clears on edit', async () => {
+    const token = await getAuthToken();
+    const ctx = await request.newContext({
+      extraHTTPHeaders: { Authorization: `Bearer ${token}` },
+    });
+    const base = {
+      title: `API 番號 ${Date.now()}`,
+      category: 'romantic',
+      scenario: 'Test scenario',
+      content: '[男]: hi\n[女]: hi',
+    };
+
+    const bad = await ctx.post(`${API_BASE}/custom-scripts`, {
+      data: { ...base, trailerUrl: 'javascript:alert(1)' },
+    });
+    expect(bad.status()).toBe(400);
+    const badBody = await bad.json();
+    expect(badBody.error_code).toBe('SCRIPT_TRAILER_URL_INVALID');
+    expect(badBody.message).toContain('預告片連結');
+
+    const res = await ctx.post(`${API_BASE}/custom-scripts`, {
+      data: { ...base, productCode: ' JUR-925 ', trailerUrl: 'https://www.example.com/t/jur-925' },
+    });
+    expect(res.status(), await res.text()).toBe(200);
+    const created = (await res.json()).custom_script;
+    expect(created.productCode).toBe('JUR-925');
+    expect(created.trailerUrl).toBe('https://www.example.com/t/jur-925');
+
+    // A metadata edit that omits them leaves them alone…
+    const renamed = await ctx.put(`${API_BASE}/custom-scripts/${created.id}`, {
+      data: { title: `${base.title} 改` },
+    });
+    expect((await renamed.json()).custom_script.trailerUrl).toBe('https://www.example.com/t/jur-925');
+
+    // …and an empty value clears one.
+    const cleared = await ctx.put(`${API_BASE}/custom-scripts/${created.id}`, {
+      data: { trailerUrl: '' },
+    });
+    const clearedScript = (await cleared.json()).custom_script;
+    expect(clearedScript.trailerUrl).toBeNull();
+    expect(clearedScript.productCode).toBe('JUR-925');
+
+    await ctx.delete(`${API_BASE}/custom-scripts/${created.id}`);
+    await ctx.dispose();
+  });
+
   test('creates a script via multipart with thumbnail', async () => {
     const token = await getAuthToken();
     const ctx = await request.newContext({
