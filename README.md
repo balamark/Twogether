@@ -76,6 +76,9 @@ adds a fragment file in `changelog/`; CI compiles them into the block below —
 see `CLAUDE.md`.)
 
 <!-- changelog:begin (generated from changelog/*.md — edit those, not this) -->
+### 2026-12-13
+- **劇本可以填番號和預告片連結**: 上傳或編輯角色扮演劇本時多了「番號」和「預告片連結」兩個選填欄位。劇本頁和創作市集會顯示番號，點「觀看預告片」就在新分頁打開預告片；在創作市集搜尋番號也找得到那份劇本。市集機器人上傳 API 也支援 `productCode` 和 `trailerUrl`。
+
 ### 2026-12-10
 - **新增記錄不再弄丟你寫的內容**: 保存時如果網路剛好斷掉，App 會自動再送一次；還是沒送出的話，視窗會留著、每個欄位都還在，再按一次「保存記錄」就好，不會變成兩筆。還沒保存的內容也會先存在這台裝置上，重新整理或關掉 App 後回來，會自動帶回草稿。描述和備註現在可以寫到 2000 字，快到上限時會顯示字數。
 
