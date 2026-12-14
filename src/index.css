@@ -329,7 +329,8 @@ html { scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
 .dark .bg-petal-rose-soft\/30,
 .dark .bg-petal-rose-soft\/40,
 .dark .bg-petal-rose-soft\/50,
-.dark .bg-petal-rose-soft\/60 { background-color: #231A1C !important; }
+.dark .bg-petal-rose-soft\/60,
+.dark .bg-petal-rose-soft\/70 { background-color: #231A1C !important; }
 .dark .bg-pink-100\/80,
 .dark .bg-rose-100\/80,
 .dark .bg-pink-200 { background-color: #2E2124 !important; }

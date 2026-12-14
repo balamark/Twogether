@@ -308,4 +308,21 @@ test.describe('親密記錄 — 快速回應', () => {
     await page.getByTestId('us-view-toggle-calendar').click();
     await expect(banner).toHaveCount(0);
   });
+
+  test('the delete button is visible on a phone and asks before deleting', async ({ page }) => {
+    test.setTimeout(60000);
+    await seedAuth(true)(page);
+    await openRecords(page);
+
+    // Phones have no hover, so it must show without one (it used to be
+    // opacity-0 until hovered, i.e. never on touch).
+    const del = page.getByTestId(`timeline-record-delete-${THEIRS}`);
+    await expect(del).toBeVisible();
+    await expect.poll(() => del.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+
+    await del.click();
+    await expect(page.getByRole('heading', { name: '確認刪除' })).toBeVisible();
+    // The row's own onClick (open detail) must not fire.
+    await expect(page.getByTestId(`moment-response-detail-${localId(THEIRS)}`)).toHaveCount(0);
+  });
 });

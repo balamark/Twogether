@@ -1089,10 +1089,17 @@ const CalendarView = ({
                   </div>
                   <div className="flex items-start pt-1">
                     <button
+                      type="button"
                       onClick={(e) => { e.stopPropagation(); openDeleteConfirm(record); }}
-                      className="opacity-0 group-hover:opacity-100 text-petal-muted hover:text-red-500 transition-all p-1 rounded"
+                      aria-label={tr('刪除這筆記錄', 'Delete this record')}
+                      data-testid={`timeline-record-delete-${record.apiId ?? record.id}`}
+                      // Touch screens have no hover, so a hover-only button was
+                      // invisible on phones. Always shown (muted) where hover
+                      // doesn't exist; desktop keeps the reveal-on-hover. The
+                      // confirm dialog guards the actual delete.
+                      className="-m-1.5 p-2.5 rounded-full text-petal-muted/70 hover:text-red-500 hover:bg-red-50 focus-visible:opacity-100 transition-all [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                     </button>
                   </div>
                 </article>
