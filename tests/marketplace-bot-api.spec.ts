@@ -4,9 +4,19 @@ async function botLib() {
   return import('../lib/marketplaceBotScript.js') as Promise<{
     validateBotScript: (body: unknown) => {
       ok: boolean;
-      value: { content: string; tags: string[]; category: string };
+      value: {
+        content: string;
+        tags: string[];
+        category: string;
+        productCode: string | null;
+        trailerUrl: string | null;
+      };
       body: { error_code: string; message: string; errors: Array<{ field: string }> };
     };
+    resolvedVideoRef: (
+      existing: { product_code?: string | null; trailer_url?: string | null } | null,
+      next: unknown,
+    ) => { productCode: string | null; trailerUrl: string | null };
     roleTokens: (a: { gender: string | null }, b: { gender: string | null }) => { a: string; b: string };
     botAuthorRef: (id: string | undefined, email: string | undefined) => { id: string | null; email: string | null };
     DEFAULT_BOT_AUTHOR_EMAIL: string;
@@ -259,6 +269,36 @@ test.describe('marketplace bot script mapping', () => {
     expect(oneLine.body.message).toContain('至少寫兩句');
   });
 
+  test('accepts 番號 and 預告片連結, rejects bad values, and omitted keeps the stored value', async () => {
+    const { validateBotScript, resolvedVideoRef } = await botLib();
+    const good = validateBotScript(sampleScript({
+      productCode: '  JUR-925 ',
+      trailerUrl: 'https://www.example.com/trailer/jur-925',
+    }));
+    expect(good.ok).toBe(true);
+    expect(good.value.productCode).toBe('JUR-925');
+    expect(good.value.trailerUrl).toBe('https://www.example.com/trailer/jur-925');
+
+    for (const trailerUrl of ['javascript:alert(1)', 'ftp://example.com/a', 'https://u:p@example.com/', 'not a url']) {
+      const bad = validateBotScript(sampleScript({ trailerUrl }));
+      expect(bad.ok, trailerUrl).toBe(false);
+      expect(bad.body.errors.map((e: { field: string }) => e.field)).toContain('trailerUrl');
+      expect(bad.body.message).toContain('預告片連結');
+    }
+    const badCode = validateBotScript(sampleScript({ productCode: '<b>JUR</b>' }));
+    expect(badCode.ok).toBe(false);
+    expect(badCode.body.errors.map((e: { field: string }) => e.field)).toContain('productCode');
+
+    const stored = { product_code: 'OLD-1', trailer_url: 'https://example.com/old' };
+    const omitted = validateBotScript(sampleScript());
+    expect(resolvedVideoRef(stored, omitted.value)).toEqual({
+      productCode: 'OLD-1',
+      trailerUrl: 'https://example.com/old',
+    });
+    const cleared = validateBotScript(sampleScript({ productCode: null, trailerUrl: '' }));
+    expect(resolvedVideoRef(stored, cleared.value)).toEqual({ productCode: null, trailerUrl: null });
+  });
+
   test('a missing or placeholder author id falls back to wangmark510@gmail.com', async () => {
     const { botAuthorRef, DEFAULT_BOT_AUTHOR_EMAIL } = await botLib();
     const uuid = '8f1c2c2e-3b4a-4d5e-9f60-112233445566';
@@ -427,6 +467,53 @@ test.describe('marketplace bot API', () => {
     expect(noop.message).toContain('沒有另外建立');
   });
 
+  test('stores 番號 and 預告片連結, finds the script by 番號, and keeps them on a re-upload that omits them', async ({ request }) => {
+    const productCode = `TWG-${Date.now()}`;
+    const sourceKey = `2026-12-13-${productCode}`;
+    const trailerUrl = `https://www.example.com/trailers/${productCode}`;
+    const body = sampleScript({ sourceKey });
+    const first = await botPost(request, { ...body, productCode, trailerUrl });
+    expect(first.status(), await first.text()).toBe(201);
+    const created = await first.json();
+    expect(created.productCode).toBe(productCode);
+    expect(created.trailerUrl).toBe(trailerUrl);
+    createdIds.push(created.id);
+
+    const token = await allowAdultScripts(request);
+    const auth = { Authorization: `Bearer ${token}` };
+    const detail = await request.get(`${API}/marketplace/scripts/${created.id}`, { headers: auth });
+    const script = (await detail.json()).script;
+    expect(script.productCode).toBe(productCode);
+    expect(script.trailerUrl).toBe(trailerUrl);
+
+    const search = await request.get(`${API}/marketplace/scripts`, { headers: auth, params: { q: productCode } });
+    const found = (await search.json()).scripts as Array<{ id: string; productCode: string }>;
+    expect(found.find((s) => s.id === created.id)?.productCode).toBe(productCode);
+
+    const mine = await request.get(`${API}/custom-scripts`, { headers: auth });
+    const mineRow = (await mine.json()).custom_scripts.find((s: { id: string }) => s.id === created.id);
+    expect(mineRow.productCode).toBe(productCode);
+    expect(mineRow.trailerUrl).toBe(trailerUrl);
+
+    // Omitted on a re-upload: kept, and an otherwise identical body is a no-op.
+    const kept = await botPost(request, body);
+    expect(kept.status()).toBe(200);
+    const keptBody = await kept.json();
+    expect(keptBody.updated).toBe(false);
+    expect(keptBody.trailerUrl).toBe(trailerUrl);
+
+    // null clears it.
+    const cleared = await botPost(request, { ...body, trailerUrl: null });
+    const clearedBody = await cleared.json();
+    expect(clearedBody.updated).toBe(true);
+    expect(clearedBody.trailerUrl).toBeNull();
+    expect(clearedBody.productCode).toBe(productCode);
+
+    const bad = await botPost(request, { ...body, trailerUrl: 'javascript:alert(1)' });
+    expect(bad.status()).toBe(400);
+    expect((await bad.json()).errors.some((e: { field: string }) => e.field === 'trailerUrl')).toBe(true);
+  });
+
   test('a draft stays off the marketplace until publish is true', async ({ request }) => {
     const sourceKey = `draft-${Date.now()}`;
     const title = `Bot 草稿 ${Date.now()}`;
@@ -523,7 +610,12 @@ test.describe('marketplace bot API', () => {
 
   test('?market= opens the published script like any other marketplace detail', async ({ page, request }) => {
     const title = `Bot 連結 ${Date.now()}`;
-    const createdRes = await botPost(request, sampleScript({ title, sourceKey: `link-${Date.now()}` }));
+    const createdRes = await botPost(request, sampleScript({
+      title,
+      sourceKey: `link-${Date.now()}`,
+      productCode: 'JUR-925',
+      trailerUrl: 'https://www.example.com/trailers/jur-925',
+    }));
     expect(createdRes.status(), await createdRes.text()).toBe(201);
     const created = await createdRes.json();
     createdIds.push(created.id);
@@ -554,5 +646,11 @@ test.describe('marketplace bot API', () => {
     await expect(modal).toContainText('天啊，真的是你');
     await expect(modal).toContainText('18+');
     await expect(page.getByTestId('marketplace-detail-play-button')).toBeVisible();
+
+    await expect(modal.getByTestId('script-product-code')).toContainText('JUR-925');
+    const trailer = modal.getByTestId('script-trailer-link');
+    await expect(trailer).toHaveAttribute('href', 'https://www.example.com/trailers/jur-925');
+    await expect(trailer).toHaveAttribute('target', '_blank');
+    await expect(trailer).toHaveAttribute('rel', /noopener/);
   });
 });

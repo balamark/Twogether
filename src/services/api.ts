@@ -1505,6 +1505,10 @@ export interface MarketplaceScript {
   category: ScriptCategory;
   scenario: string;
   location?: string | null;
+  /** 番號 of the video the script is based on. */
+  productCode?: string | null;
+  /** http(s) trailer link, opened in a new tab. */
+  trailerUrl?: string | null;
   script: string;
   tags: string[];
   duration: string;
@@ -4283,6 +4287,8 @@ class ApiService {
     category: 'romantic' | 'adventurous' | 'school' | 'bold';
     scenario: string;
     location?: string;
+    productCode?: string;
+    trailerUrl?: string;
     content: string;
     tags?: string[];
     duration?: string;
@@ -4297,6 +4303,8 @@ class ApiService {
         fd.append('category', script.category);
         fd.append('scenario', script.scenario);
         if (script.location !== undefined) fd.append('location', script.location);
+        if (script.productCode !== undefined) fd.append('productCode', script.productCode);
+        if (script.trailerUrl !== undefined) fd.append('trailerUrl', script.trailerUrl);
         fd.append('content', script.content);
         fd.append('duration', script.duration ?? tr('15-30分鐘', '15–30 min'));
         fd.append('tags', JSON.stringify(script.tags ?? []));
@@ -4323,6 +4331,8 @@ class ApiService {
     category?: 'romantic' | 'adventurous' | 'school' | 'bold';
     scenario?: string;
     location?: string;
+    productCode?: string;
+    trailerUrl?: string;
     content?: string;
     tags?: string[];
     duration?: string;
@@ -4342,6 +4352,8 @@ class ApiService {
         if (updates.category !== undefined) fd.append('category', updates.category);
         if (updates.scenario !== undefined) fd.append('scenario', updates.scenario);
         if (updates.location !== undefined) fd.append('location', updates.location);
+        if (updates.productCode !== undefined) fd.append('productCode', updates.productCode);
+        if (updates.trailerUrl !== undefined) fd.append('trailerUrl', updates.trailerUrl);
         if (updates.content !== undefined) fd.append('content', updates.content);
         if (updates.duration !== undefined) fd.append('duration', updates.duration);
         if (updates.tags !== undefined) fd.append('tags', JSON.stringify(updates.tags));

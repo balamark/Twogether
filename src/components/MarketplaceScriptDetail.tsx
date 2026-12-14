@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { X, Play, Heart, Flag, Send, Trash2, EyeOff } from 'lucide-react';
 import StarRating from './StarRating';
+import ScriptVideoRef from './ScriptVideoRef';
 import { useScrollLock } from '../hooks/useScrollLock';
 import { apiService } from '../services/api';
 import type {
@@ -360,6 +361,11 @@ export default function MarketplaceScriptDetail({
               {script.location && (
                 <p className="font-body text-xs text-petal-muted mt-1">📍 {script.location}</p>
               )}
+              <ScriptVideoRef
+                productCode={script.productCode}
+                trailerUrl={script.trailerUrl}
+                className="mt-1 mb-3"
+              />
               <div className="flex items-center gap-3 flex-wrap">
                 <span className="font-body text-xs text-petal-ink-soft">
                   by {script.authorName}

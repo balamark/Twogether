@@ -11,6 +11,7 @@ const { logError, logInfo, logWarn } = require('../lib/logger');
 const {
   validateBotScript,
   scriptUnchanged,
+  resolvedVideoRef,
   successMessage,
   publicMarketUrl,
   botAuthorRef,
@@ -62,7 +63,7 @@ async function upsertScript(author, script) {
     if (script.sourceKey) {
       const found = await client.query(
         `SELECT id, created_by, title, category, scenario, location, content, tags,
-                duration, thumbnail_url, is_public
+                duration, thumbnail_url, is_public, product_code, trailer_url
            FROM custom_scripts
           WHERE source_key = $1
           FOR UPDATE`,
@@ -81,8 +82,10 @@ async function upsertScript(author, script) {
       ? script.thumbnailUrl
       : (existing ? existing.thumbnail_url : null);
 
+    const videoRef = resolvedVideoRef(existing, script);
+
     if (existing && scriptUnchanged(existing, script, thumbnailUrl)) {
-      return { id: existing.id, created: false, updated: false, published: existing.is_public };
+      return { id: existing.id, created: false, updated: false, published: existing.is_public, ...videoRef };
     }
 
     if (existing) {
@@ -95,6 +98,8 @@ async function upsertScript(author, script) {
         JSON.stringify(script.tags),
         script.duration,
         script.publish,
+        videoRef.productCode,
+        videoRef.trailerUrl,
       ];
       let thumbnailSql = '';
       if (script.coverProvided) {
@@ -111,7 +116,9 @@ async function upsertScript(author, script) {
                 content = $5,
                 tags = $6,
                 duration = $7,
-                is_public = $8
+                is_public = $8,
+                product_code = $9,
+                trailer_url = $10
                 ${thumbnailSql}
           WHERE id = $${params.length}
           RETURNING id, is_public`,
@@ -125,14 +132,15 @@ async function upsertScript(author, script) {
         created: false,
         updated: true,
         published: updated.rows[0].is_public,
+        ...videoRef,
       };
     }
 
     const inserted = await client.query(
       `INSERT INTO custom_scripts (
          couple_id, title, category, scenario, location, content, tags, duration,
-         created_by, thumbnail_url, is_public, source_key
-       ) VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         created_by, thumbnail_url, is_public, source_key, product_code, trailer_url
+       ) VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING id, is_public`,
       [
         script.title,
@@ -146,6 +154,8 @@ async function upsertScript(author, script) {
         script.thumbnailUrl,
         script.publish,
         script.sourceKey,
+        videoRef.productCode,
+        videoRef.trailerUrl,
       ]
     );
     const id = inserted.rows[0].id;
@@ -157,6 +167,7 @@ async function upsertScript(author, script) {
       created: true,
       updated: false,
       published: inserted.rows[0].is_public,
+      ...videoRef,
     };
   });
 }
@@ -170,6 +181,8 @@ function resultBody(author, script, result) {
     url: publicMarketUrl(result.id),
     published: result.published,
     sourceKey: script.sourceKey,
+    productCode: result.productCode,
+    trailerUrl: result.trailerUrl,
     author: { id: author.id, nickname: author.nickname },
     message: successMessage({
       created: result.created,
@@ -206,6 +219,8 @@ router.post('/scripts', botAuth, async (req, res) => {
       titleLen: script.title.length,
       contentLen: script.content.length,
       actCount: script.acts.length,
+      hasProductCode: !!script.productCode,
+      hasTrailerUrl: !!script.trailerUrl,
     });
 
     let result;

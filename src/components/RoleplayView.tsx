@@ -7,6 +7,7 @@ import { apiService } from '../services/api';
 import type { MarketplaceScript } from '../services/api';
 import StarRating from './StarRating';
 import MarketplaceScriptDetail from './MarketplaceScriptDetail';
+import ScriptVideoRef from './ScriptVideoRef';
 import PetalSelect from './PetalSelect';
 import { useTimezone } from '../contexts/TimezoneContext';
 import { formatYmdInTz, formatDate } from '../utils/datetime';
@@ -21,6 +22,8 @@ interface RoleplayScript {
   scenario: string;
   /** Scenario location (場景地點) — filterable. Mirrors App's RoleplayScript. */
   location?: string | null;
+  productCode?: string | null;
+  trailerUrl?: string | null;
   image?: string;
   script: string;
   isCustom?: boolean;
@@ -524,6 +527,8 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
     category: m.category,
     scenario: m.scenario,
     location: m.location,
+    productCode: m.productCode,
+    trailerUrl: m.trailerUrl,
     image: m.thumbnailUrl ?? undefined,
     script: m.script,
     isCustom: true,
@@ -1439,6 +1444,11 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                   📍 {selectedScript.location}
                 </p>
               )}
+              <ScriptVideoRef
+                productCode={selectedScript.productCode}
+                trailerUrl={selectedScript.trailerUrl}
+                className="mt-2"
+              />
             </div>
 
             <div className="px-5 sm:px-8 py-5 sm:py-6">

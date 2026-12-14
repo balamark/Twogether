@@ -47,6 +47,8 @@ function mapScriptRow(row) {
     category: row.category,
     scenario: row.scenario,
     location: row.location,
+    productCode: row.product_code || null,
+    trailerUrl: row.trailer_url || null,
     script: row.content,
     tags: Array.isArray(row.tags) ? row.tags : JSON.parse(row.tags || '[]'),
     duration: row.duration || '15-30分鐘',
@@ -96,10 +98,10 @@ router.get(
       }
       if (q) {
         // Escape LIKE wildcards so a literal % or _ in the query can't scan
-        // everything; search spans title, scenario, and location.
+        // everything; search spans title, scenario, location, and 番號.
         params.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`);
         conditions.push(
-          `(title ILIKE $${params.length} OR scenario ILIKE $${params.length} OR location ILIKE $${params.length})`
+          `(title ILIKE $${params.length} OR scenario ILIKE $${params.length} OR location ILIKE $${params.length} OR product_code ILIKE $${params.length})`
         );
       }
       if (!showAdult) {
@@ -407,6 +409,7 @@ router.get('/my-favorites', async (req, res) => {
     const result = await db.query(
       `SELECT s.id, s.title, s.category, s.scenario, s.content, s.tags, s.duration,
               s.thumbnail_url, s.is_public, s.created_by, s.created_at, s.updated_at,
+              s.location, s.product_code, s.trailer_url,
               COALESCE(u.nickname, '匿名作者') AS author_name,
               COALESCE(r.avg_stars, 0)::numeric(3,2) AS avg_stars,
               COALESCE(r.rating_count, 0)::int AS rating_count

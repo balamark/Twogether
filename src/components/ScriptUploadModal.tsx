@@ -17,6 +17,8 @@ export interface PendingScriptDraft {
   category: ScriptCategory;
   scenario: string;
   location: string;
+  productCode: string;
+  trailerUrl: string;
   content: string;
   tags: string;
   isPublic: boolean;
@@ -36,6 +38,9 @@ const SCRIPT_CONTENT_MAX = 150000;
 const SCRIPT_LOCATION_MAX = 150;
 const SCRIPT_TITLE_MAX = 300;
 const SCRIPT_SCENARIO_MAX = 1500;
+// Mirrors PRODUCT_CODE_MAX / TRAILER_URL_MAX in lib/scriptVideoRef.js.
+const SCRIPT_PRODUCT_CODE_MAX = 60;
+const SCRIPT_TRAILER_URL_MAX = 2000;
 
 interface ScriptUploadModalProps {
   /** When set, the form opens in edit mode and pre-fills from this script. */
@@ -53,6 +58,7 @@ interface ScriptUploadModalProps {
     photos?: File[],
     isPublic?: boolean,
     location?: string,
+    videoRef?: { productCode?: string; trailerUrl?: string },
   ) => void;
   updateCustomScript: (
     id: string,
@@ -61,6 +67,8 @@ interface ScriptUploadModalProps {
       category: ScriptCategory;
       scenario: string;
       location?: string;
+      productCode?: string;
+      trailerUrl?: string;
       content: string;
       tags: string[];
       photos?: File[];
@@ -104,6 +112,8 @@ const ScriptUploadModal = ({
     category: (editingScript?.category ?? draft?.category ?? 'romantic') as ScriptCategory,
     scenario: editingScript?.scenario ?? draft?.scenario ?? '',
     location: editingScript?.location ?? draft?.location ?? '',
+    productCode: editingScript?.productCode ?? draft?.productCode ?? '',
+    trailerUrl: editingScript?.trailerUrl ?? draft?.trailerUrl ?? '',
     content: editingScript?.script ?? draft?.content ?? '',
     tags: editingScript?.tags ? editingScript.tags.join(', ') : (draft?.tags ?? '')
   }));
@@ -158,6 +168,8 @@ const ScriptUploadModal = ({
     category: scriptData.category,
     scenario: scriptData.scenario,
     location: scriptData.location,
+    productCode: scriptData.productCode,
+    trailerUrl: scriptData.trailerUrl,
     content: scriptData.content,
     tags: scriptData.tags,
     isPublic,
@@ -266,6 +278,8 @@ const ScriptUploadModal = ({
         scriptData.category !== (editingScript.category ?? 'romantic') ||
         scriptData.scenario !== (editingScript.scenario ?? '') ||
         scriptData.location !== (editingScript.location ?? '') ||
+        scriptData.productCode !== (editingScript.productCode ?? '') ||
+        scriptData.trailerUrl !== (editingScript.trailerUrl ?? '') ||
         scriptData.content !== (editingScript.script ?? '') ||
         scriptData.tags !== (editingScript.tags ? editingScript.tags.join(', ') : '') ||
         existingPhotos.length !== originalPhotos.length ||
@@ -276,6 +290,8 @@ const ScriptUploadModal = ({
       scriptData.title.trim() !== '' ||
       scriptData.scenario.trim() !== '' ||
       scriptData.location.trim() !== '' ||
+      scriptData.productCode.trim() !== '' ||
+      scriptData.trailerUrl.trim() !== '' ||
       scriptData.content.trim() !== '' ||
       scriptData.tags.trim() !== '' ||
       scriptData.category !== 'romantic' ||
@@ -310,6 +326,9 @@ const ScriptUploadModal = ({
         category: scriptData.category,
         scenario: scriptData.scenario,
         location: scriptData.location.trim(),
+        // Always sent on edit: an emptied field clears the stored value.
+        productCode: scriptData.productCode.trim(),
+        trailerUrl: scriptData.trailerUrl.trim(),
         content,
         tags,
         photos: newPhotos.length > 0 ? newPhotos : undefined,
@@ -327,6 +346,10 @@ const ScriptUploadModal = ({
         newPhotos.length > 0 ? newPhotos : undefined,
         isPublic,
         scriptData.location.trim() || undefined,
+        {
+          productCode: scriptData.productCode.trim() || undefined,
+          trailerUrl: scriptData.trailerUrl.trim() || undefined,
+        },
       );
     }
   };
@@ -451,6 +474,48 @@ const ScriptUploadModal = ({
               ))}
             </datalist>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-4">
+            <div>
+              <label htmlFor="script-product-code" className="block font-body text-[11px] font-medium uppercase tracking-[0.14em] text-petal-muted mb-2">
+                {tr('番號（選填）', 'Product code (optional)')}
+              </label>
+              <input
+                id="script-product-code"
+                name="script-product-code"
+                type="text"
+                maxLength={SCRIPT_PRODUCT_CODE_MAX}
+                value={scriptData.productCode}
+                onChange={(e) => setScriptData(prev => ({ ...prev, productCode: e.target.value }))}
+                data-testid="script-product-code-input"
+                autoCapitalize="characters"
+                spellCheck={false}
+                className="w-full px-3 py-2.5 border border-petal-rule rounded-md focus:outline-none focus:border-petal-rose-deep font-body text-sm text-petal-ink bg-white"
+                placeholder={tr('例如：JUR-925', 'e.g. JUR-925')}
+              />
+            </div>
+            <div>
+              <label htmlFor="script-trailer-url" className="block font-body text-[11px] font-medium uppercase tracking-[0.14em] text-petal-muted mb-2">
+                {tr('預告片連結（選填）', 'Trailer link (optional)')}
+              </label>
+              <input
+                id="script-trailer-url"
+                name="script-trailer-url"
+                type="url"
+                inputMode="url"
+                maxLength={SCRIPT_TRAILER_URL_MAX}
+                value={scriptData.trailerUrl}
+                onChange={(e) => setScriptData(prev => ({ ...prev, trailerUrl: e.target.value }))}
+                data-testid="script-trailer-url-input"
+                spellCheck={false}
+                className="w-full px-3 py-2.5 border border-petal-rule rounded-md focus:outline-none focus:border-petal-rose-deep font-body text-sm text-petal-ink bg-white"
+                placeholder={tr('https://… 貼上預告片網址', 'https://… paste the trailer URL')}
+              />
+            </div>
+          </div>
+          <p className="-mt-2 font-display italic font-light text-xs text-petal-muted">
+            {tr('填了預告片連結，劇本頁就會出現「觀看預告片」，點了會在新分頁開啟。', 'With a trailer link, the script page shows "Watch trailer", which opens in a new tab.')}
+          </p>
 
           <div>
             <label htmlFor="script-gdoc-url" className="block font-body text-[11px] font-medium uppercase tracking-[0.14em] text-petal-muted mb-2">
