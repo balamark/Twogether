@@ -59,8 +59,12 @@ Twogether 是一個「情侶關係經營」App：記錄親密時光、用 AI 把
   `UsSwitcher.tsx`，「我們 / 目前位置 ⌄」，`us-switcher-toggle`）：總覽 `us-overview-entry`
   ／記錄時光 `us-calendar-entry`（`CalendarView`）／我們的牆 `us-wall-card`。不同於對話，
   **每次點底部「我們」都會打開這個選單**（不在這三頁時先回到總覽），因為兩個入口卡已從總覽
-  頁移除。記錄時光有 月曆／時間軸 切換（`us-view-toggle-calendar` /
-  `us-view-toggle-timeline`，預設月曆；**記錄清單與快速回應只在時間軸**）。愛情旅程在用戶選單。
+  頁移除。記錄時光有 月曆／回憶列表 切換（`us-view-toggle-calendar` /
+  `us-view-toggle-timeline`，預設月曆；**記錄清單與回應只在回憶列表**。2026-12-13 起「時間軸」
+  改名「回憶列表」，頁首只留「在一起第 N 天」＋「記錄今天」，不再重複標題）。回應是 Facebook／
+  Threads 式：每筆下面一顆「回應」按鈕打開表情盤（`moment-react-open-*` → `moment-reaction-<key>-*`），
+  加「說一句」（`moment-note-shortcut-*`，開詳情並直接打開輸入框）。對方的新回應會在月曆上方出
+  橫幅（`partner-responses-banner`）、在分頁上出數字（`partner-responses-badge`）。愛情旅程在用戶選單。
 - **成長**：`GrowView.tsx`。成就統計（`AchievementsView`）＋ 事件分析與溝通模式
   （直接 import `EventAnalytics`，不經 `EventsView`）＋ 真實故事入口 `grow-stories-entry`。
   真實故事單人可用，**入口卡放在配對 gate 之上**。
@@ -271,7 +275,7 @@ activity 記錄）時補上：開始引導點擊、快速回覆 chip 點擊、tr
   roleplay），點 `nav-tab-talk` 本身就會打開選單，再點 toggle 會把它關掉——先檢查
   `talk-switcher-menu` 是否已存在。
 - **預設落地頁是 `home`**：需要月曆／記錄的 spec 必須顯式點 `nav-tab-us`；需要記錄清單或
-  快速回應的還要再點 `us-view-toggle-timeline`。
+  快速回應的還要再點 `us-view-toggle-timeline`（回憶列表），表情要先點 `moment-react-open-*` 打開表情盤。
 - 判斷「已登入」的 readiness probe 用 `user-menu-toggle`（各視圖都在），
   不要用只存在於 我們 的 `add-record-button`。
 - 已知 flake：`roleplay-invitation.spec.ts` 的配對 fixture 偶發失敗，與 UI 改動無關。

@@ -1097,6 +1097,7 @@ const LoveTimeApp = () => {
 
   const [selectedRecord, setSelectedRecord] = useState<IntimateRecord | null>(null);
   const [showRecordDetail, setShowRecordDetail] = useState(false);
+  const [recordDetailFocusNote, setRecordDetailFocusNote] = useState(false);
   const [editingRecord, setEditingRecord] = useState<IntimateRecord | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletingRecord, setDeletingRecord] = useState<IntimateRecord | null>(null);
@@ -2116,7 +2117,10 @@ const LoveTimeApp = () => {
     }
   };
 
-  const showRecordDetails = async (recordId: number) => {
+  // focusNote: the list's 說一句 button opens the record with the note editor
+  // already open, so writing a sentence is one tap, not a hunt.
+  const showRecordDetails = async (recordId: number, opts: { focusNote?: boolean } = {}) => {
+    setRecordDetailFocusNote(!!opts.focusNote);
     try {
       // Find record in local state first
       const localRecord = intimateRecords.find(r => r.id === recordId);
@@ -3842,7 +3846,7 @@ const LoveTimeApp = () => {
                 )}
 
                 <div>
-                  <h4 className="font-body text-[11px] font-medium uppercase tracking-[0.14em] text-petal-muted mb-2">{tr('快速回應', 'Quick response')}</h4>
+                  <h4 className="font-body text-[11px] font-medium uppercase tracking-[0.14em] text-petal-muted mb-2">{tr('回應', 'Respond')}</h4>
                   <MomentResponseBar
                     // `selectedRecord` is a snapshot taken when the modal opened,
                     // so read the live row for the parts that change under it.
@@ -3850,6 +3854,7 @@ const LoveTimeApp = () => {
                     partnerConnected={partnerConnected}
                     partnerNickname={nicknames.partner2 || tr('對方', 'Partner')}
                     variant="detail"
+                    initialEditingNote={recordDetailFocusNote}
                     onRespond={setRecordResponse}
                     onInvitePartner={() => { setShowRecordDetail(false); openPairingPrompt(); }}
                     timezone={primaryTimezone}

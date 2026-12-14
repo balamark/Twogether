@@ -18,14 +18,21 @@ const router = express.Router();
 
 // 快速回應 — a record used to be a row nobody could answer. Now each person may
 // leave one tap and one sentence on it. Only the KEY is stored; the zh-TW label
-// lives here and in MOMENT_REACTIONS (src/components/MomentResponseBar.tsx) —
-// keep the two lists in sync. No emoji: the label carries the meaning, and the
-// record card stays quiet enough to read.
+// lives here and in MOMENT_REACTIONS (src/content/momentReactions.ts) —
+// keep the two lists in sync. The UI shows each as an emoji over its word (a
+// Facebook-style 回應 tray); the emoji rides along in the notification so the
+// partner sees the feeling before reading it.
 const MOMENT_REACTIONS = {
   love: '愛你',
   fire: '意猶未盡',
   hug: '想再抱一次',
   memorable: '很難忘',
+};
+const MOMENT_REACTION_EMOJI = {
+  love: '❤️',
+  fire: '🔥',
+  hug: '🤗',
+  memorable: '✨',
 };
 
 // A quick response is a reply, not a diary entry — long thoughts belong in the
@@ -86,7 +93,7 @@ async function notifyResponse(actorId, actorNickname, next, momentId) {
     const title = '對方回應了你們的記錄';
     const content = next.note
       ? `${who} 說：「${next.note}」`
-      : `${who} 給了這則記錄一個「${MOMENT_REACTIONS[next.reaction]}」`;
+      : `${who} 給了這則記錄一個「${MOMENT_REACTION_EMOJI[next.reaction] || '💕'} ${MOMENT_REACTIONS[next.reaction]}」`;
 
     await db.query(
       `INSERT INTO notifications (

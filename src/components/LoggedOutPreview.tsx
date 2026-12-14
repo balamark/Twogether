@@ -278,8 +278,8 @@ const SampleRecordList: React.FC = () => {
     { date: tr('6月23日', 'Jun 23'), mood: '🥰', note: tr('週末小旅行', 'Weekend getaway'), gap: 12, response: null },
     { date: tr('6月11日', 'Jun 11'), mood: '😌', note: null as string | null, gap: null as number | null, response: null },
   ];
-  // Static mirror of MOMENT_REACTIONS (src/components/MomentResponseBar.tsx).
-  const chips = [tr('愛你', 'Love you'), tr('意猶未盡', 'Can\'t get enough'), tr('想再抱一次', 'Want another hug'), tr('很難忘', 'Unforgettable')];
+  // Static mirror of the 回應 bar (src/components/MomentResponseBar.tsx): a
+  // chosen reaction and the 說一句 button, as they look under a real record.
   return (
     <div className="mb-4">
       <div className="flex items-center justify-between mb-2">
@@ -301,26 +301,21 @@ const SampleRecordList: React.FC = () => {
                 <p className="font-body text-[13px] text-petal-ink leading-snug mt-0.5">{r.note}</p>
               )}
               {r.response && (
-                <div className="mt-2 inline-flex items-baseline gap-1.5 rounded-full bg-petal-rose-soft/50 px-2.5 py-1 max-w-full">
-                  <span className="font-body text-[11px] text-petal-rose-deep truncate">
-                    {r.response.who}{tr('：', ': ')}{r.response.text}
+                <div className="mt-2 flex items-start gap-2 rounded-2xl bg-petal-rose-soft/40 px-2.5 py-1.5 max-w-full">
+                  <span aria-hidden className="text-sm leading-none mt-0.5">❤️</span>
+                  <span className="font-body text-[11px] text-petal-ink leading-snug min-w-0">
+                    <span className="font-medium">{r.response.who}</span>{tr('：', ': ')}{r.response.text}
                   </span>
                 </div>
               )}
               {i === 0 && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {chips.map((label, ci) => (
-                    <span
-                      key={label}
-                      className={`font-body text-[11px] px-2.5 py-1 rounded-full border ${
-                        ci === 0
-                          ? 'bg-petal-rose-deep border-petal-rose-deep text-white font-medium'
-                          : 'bg-white border-petal-rule text-petal-ink-soft'
-                      }`}
-                    >
-                      {label}
-                    </span>
-                  ))}
+                  <span className="inline-flex items-center gap-1 font-body text-[11px] px-2.5 py-1 rounded-full border border-petal-rose bg-petal-rose-soft/50 text-petal-rose-deep font-medium">
+                    <span aria-hidden>🤗</span>{tr('想再抱一次', 'Hug again')}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-body text-[11px] px-2.5 py-1 rounded-full border border-petal-rule bg-white text-petal-ink-soft">
+                    <span aria-hidden>💬</span>{tr('說一句', 'Say something')}
+                  </span>
                 </div>
               )}
             </div>

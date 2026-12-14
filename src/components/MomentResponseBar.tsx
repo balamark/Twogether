@@ -1,29 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { MessageCircle, SmilePlus, X } from 'lucide-react';
 import { formatRelativeOrDate } from '../utils/datetime';
 import type { MomentReactionKey } from '../services/api';
 import type { IntimateRecord } from '../App';
 import AutoGrowTextarea from './AutoGrowTextarea';
 import { tr } from '../i18n/tr';
+import { MOMENT_REACTIONS, reactionMeta } from '../content/momentReactions';
 
-// 快速回應 on a 親密記錄. Keys must match MOMENT_REACTIONS in
-// routes/love-moments.js. These exist because a record used to be a row nobody
-// could answer: the moment belongs to both people, but only one of them ever
-// got to say anything about it.
-//
-// Words, not emoji — but they are pills, not bare text. An earlier pass set
-// these as four plain words to keep the row quiet, and the row was quiet to a
-// fault: nobody could tell they were tappable at all. The outline carries the
-// affordance; the quiet is bought back by leaving unselected pills as a hairline
-// on white, so a row of them still recedes until one is chosen and fills rose.
-const MOMENT_REACTIONS: { key: MomentReactionKey; label: string }[] = [
-  { key: 'love', label: tr('愛你', 'Love you') },
-  { key: 'fire', label: tr('意猶未盡', 'Can\'t get enough') },
-  { key: 'hug', label: tr('想再抱一次', 'Want another hug') },
-  { key: 'memorable', label: tr('很難忘', 'Unforgettable') },
-];
-
-const reactionMeta = (key: MomentReactionKey | null | undefined) =>
-  MOMENT_REACTIONS.find((r) => r.key === key) || null;
+// The 回應 bar under a 親密記錄 (list row) and in its detail view. The
+// reactions themselves live in src/content/momentReactions.ts.
 
 // Matches NOTE_MAX in routes/love-moments.js and the note column in migration 086.
 const NOTE_MAX = 80;
@@ -39,6 +24,12 @@ interface MomentResponseBarProps {
   variant: 'row' | 'detail';
   /** Sends a partial update. Resolves once the server has reconciled. */
   onRespond: (record: IntimateRecord, patch: MomentResponsePatch) => Promise<void>;
+  /** Row variant: the 說一句 button opens the record with the note editor open. */
+  onOpenNote?: () => void;
+  /** Detail variant: open with the note editor already showing. */
+  initialEditingNote?: boolean;
+  /** Row variant: the partner's response arrived since you last looked. */
+  partnerResponseIsNew?: boolean;
   /** Detail variant only: CTA for the unpaired gate. */
   onInvitePartner?: () => void;
   timezone: string;
@@ -50,12 +41,19 @@ const MomentResponseBar: React.FC<MomentResponseBarProps> = ({
   partnerNickname,
   variant,
   onRespond,
+  onOpenNote,
+  initialEditingNote = false,
+  partnerResponseIsNew = false,
   onInvitePartner,
   timezone,
 }) => {
   const [busy, setBusy] = useState(false);
-  const [editingNote, setEditingNote] = useState(false);
+  const [editingNote, setEditingNote] = useState(initialEditingNote);
   const [draft, setDraft] = useState('');
+  const [trayOpen, setTrayOpen] = useState(false);
+  // Bumped on every pick so the chosen emoji replays its little pop.
+  const [popKey, setPopKey] = useState(0);
+  const rowRef = useRef<HTMLDivElement>(null);
 
   const mine = record.myResponse ?? null;
   const theirs = record.partnerResponse ?? null;
@@ -66,8 +64,18 @@ const MomentResponseBar: React.FC<MomentResponseBarProps> = ({
     if (!editingNote) setDraft(mine?.note || '');
   }, [editingNote, mine?.note]);
 
+  // The row's tray closes on a tap anywhere else, like every emoji picker.
+  useEffect(() => {
+    if (!trayOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (rowRef.current && !rowRef.current.contains(e.target as Node)) setTrayOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [trayOpen]);
+
   // Nothing to respond with, and nobody to respond to. Rather than showing dead
-  // chips, the detail view explains why and offers the way out (playbook §R1);
+  // buttons, the detail view explains why and offers the way out (playbook §R1);
   // the list row stays clean.
   if (!partnerConnected) {
     if (variant === 'row') return null;
@@ -94,7 +102,7 @@ const MomentResponseBar: React.FC<MomentResponseBarProps> = ({
     );
   }
 
-  const stop = (e: React.MouseEvent) => e.stopPropagation();
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
   const send = async (patch: MomentResponsePatch) => {
     setBusy(true);
@@ -105,80 +113,145 @@ const MomentResponseBar: React.FC<MomentResponseBarProps> = ({
     }
   };
 
-  const toggleReaction = (key: MomentReactionKey) => send({ reaction: key });
+  // Optimistic (playbook §R7): the parent fills the button before the server
+  // answers, so the tray closes at once rather than waiting on the network.
+  const pick = (key: MomentReactionKey) => {
+    setTrayOpen(false);
+    setPopKey((k) => k + 1);
+    void send({ reaction: key });
+  };
 
-  // At 390px the list row gives this strip 254px. The four labels are 182px of
-  // text and pill padding adds ~80px, so they cannot sit on one line there.
-  // Left to flex-wrap they break 3+1, which strands 很難忘 alone; a 2-column
-  // grid makes the wrap deliberate and keeps the columns aligned. The detail
-  // view is wide enough for a single row, so it stays flex.
-  //
-  // There is deliberately no 說一句 link here: tapping anywhere else on the
-  // record already opens the detail view, which is where the sentence is written.
-  const chips = (
+  const myMeta = reactionMeta(mine?.reaction);
+  const theirMeta = reactionMeta(theirs?.reaction);
+  const theirName = theirs?.nickname || partnerNickname || tr('對方', 'Partner');
+
+  // The emoji tray. In the row it opens under the 回應 button; in the detail
+  // view there's room, so it's always out. Tapping the one you already chose
+  // takes it back (the server toggles the same way).
+  const tray = (
     <div
-      className={
-        variant === 'row'
-          ? 'grid grid-cols-2 gap-2 justify-items-start'
-          : 'flex flex-wrap items-center gap-2'
-      }
+      role="group"
+      aria-label={tr('選一個回應', 'Pick a response')}
+      data-testid={`moment-reaction-tray-${record.id}`}
+      className={`inline-flex items-stretch gap-1 rounded-2xl border border-petal-rule bg-white p-1.5 ${
+        variant === 'row' ? 'shadow-petal animate-guest-pop origin-top-left' : ''
+      }`}
     >
-      {MOMENT_REACTIONS.map(({ key, label }) => {
+      {MOMENT_REACTIONS.map(({ key, emoji, label }) => {
         const active = mine?.reaction === key;
         return (
           <button
             key={key}
             type="button"
-            onClick={(e) => { stop(e); void toggleReaction(key); }}
-            disabled={busy}
+            onClick={(e) => { stop(e); pick(key); }}
             aria-pressed={active}
+            aria-label={label}
             data-testid={`moment-reaction-${key}-${record.id}`}
-            className={`px-3 py-1.5 rounded-full border font-body text-[13px] transition-colors disabled:opacity-50 ${
-              active
-                ? 'bg-petal-rose-deep border-petal-rose-deep text-white font-medium'
-                : 'bg-white border-petal-rule text-petal-ink-soft hover:border-petal-rose hover:text-petal-ink'
+            className={`group/r flex min-w-[56px] flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 transition-colors ${
+              active ? 'bg-petal-rose-soft/60' : 'hover:bg-petal-cream-2 active:bg-petal-cream-2'
             }`}
           >
-            {label}
+            <span
+              aria-hidden
+              className="text-[26px] leading-none transition-transform duration-150 group-hover/r:scale-125 group-active/r:scale-90"
+            >
+              {emoji}
+            </span>
+            <span
+              className={`font-body text-[11px] leading-tight whitespace-nowrap ${
+                active ? 'text-petal-rose-deep font-medium' : 'text-petal-ink-soft'
+              }`}
+            >
+              {label}
+            </span>
           </button>
         );
       })}
     </div>
   );
 
-  // One saved response, rendered the same way whoever left it.
-  const responsePill = (response: NonNullable<typeof mine>, who: string, testId: string) => {
-    const meta = reactionMeta(response.reaction);
-    return (
-      <div
-        className="inline-flex items-baseline gap-1.5 rounded-full bg-petal-rose-soft/50 px-3 py-1 max-w-full"
-        data-testid={testId}
-      >
-        <span className="font-body text-xs text-petal-rose-deep truncate">
-          {response.note ? tr(`${who}：${response.note}`, `${who}: ${response.note}`) : tr(`${who}給了一個「${meta?.label ?? '心意'}」`, `${who} sent "${meta?.label ?? 'love'}"`)}
-        </span>
-        <span className="font-body text-[11px] text-petal-muted whitespace-nowrap">
-          · {formatRelativeOrDate(response.updated_at, timezone, { month: 'short', day: 'numeric' })}
-        </span>
+  // What the other half said, as a little chat bubble with their emoji — the
+  // part of the record that used to be a pale one-line pill nobody noticed.
+  const partnerBubble = theirs && (
+    <div
+      className={`flex items-start gap-2.5 rounded-2xl px-3 py-2.5 ${
+        partnerResponseIsNew ? 'bg-petal-rose-soft/70 ring-1 ring-petal-rose/50' : 'bg-petal-rose-soft/40'
+      }`}
+      data-testid={`moment-response-partner-${record.id}`}
+    >
+      <span aria-hidden className="text-xl leading-none mt-0.5">{theirMeta?.emoji ?? '💌'}</span>
+      <div className="min-w-0 flex-1">
+        <p className="font-body text-[13px] text-petal-ink leading-snug">
+          <span className="font-medium">{theirName}</span>
+          {theirs.reaction
+            ? tr(`：「${theirMeta?.label ?? '心意'}」`, `: "${theirMeta?.label ?? 'love'}"`)
+            : tr(' 說', ' said')}
+          {partnerResponseIsNew && (
+            <span className="ml-1.5 inline-block rounded-full bg-petal-rose-deep px-1.5 py-px align-middle font-body text-[10px] font-medium text-white">
+              {tr('新', 'New')}
+            </span>
+          )}
+        </p>
+        {theirs.note && (
+          <p className="font-body text-[13px] text-petal-ink-soft leading-relaxed mt-0.5 break-words">
+            {theirs.note}
+          </p>
+        )}
+        <p className="font-body text-[11px] text-petal-muted mt-0.5">
+          {formatRelativeOrDate(theirs.updated_at, timezone, { month: 'short', day: 'numeric' })}
+        </p>
       </div>
-    );
-  };
-
-  const theirName = theirs?.nickname || partnerNickname || tr('對方', 'Partner');
+    </div>
+  );
 
   if (variant === 'row') {
-    // No onClick={stop} on the wrapper: only the four words swallow the tap.
-    // Everywhere else here — the gaps, the saved-response pill — falls through
-    // to the row and opens the record, which is where a sentence gets written.
+    // The bubble and the gaps fall through to the row (which opens the record);
+    // only the action bar and tray swallow the tap.
     return (
-      <div className="mt-2 space-y-1.5">
-        {(theirs || mine) && (
-          <div className="flex flex-wrap gap-1.5">
-            {theirs && responsePill(theirs, theirName, `moment-response-partner-${record.id}`)}
-            {mine?.note && responsePill(mine, tr('你', 'You'), `moment-response-mine-${record.id}`)}
-          </div>
+      <div className="mt-3 space-y-2" ref={rowRef}>
+        {partnerBubble}
+        {mine?.note && (
+          <p
+            className="font-body text-[12px] text-petal-muted leading-snug break-words"
+            data-testid={`moment-response-mine-${record.id}`}
+          >
+            {tr('你說：', 'You said: ')}{mine.note}
+          </p>
         )}
-        {chips}
+        <div className="flex flex-wrap items-center gap-2" onClick={stop}>
+          <button
+            type="button"
+            onClick={() => setTrayOpen((o) => !o)}
+            aria-expanded={trayOpen}
+            data-testid={`moment-react-open-${record.id}`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 font-body text-[13px] transition-colors active:scale-[0.97] ${
+              myMeta
+                ? 'border-petal-rose bg-petal-rose-soft/50 text-petal-rose-deep font-medium'
+                : 'border-petal-rule bg-white text-petal-ink-soft hover:border-petal-rose hover:text-petal-ink'
+            }`}
+          >
+            {myMeta ? (
+              <span key={popKey} aria-hidden className="text-base leading-none animate-guest-pop">{myMeta.emoji}</span>
+            ) : trayOpen ? (
+              <X className="w-4 h-4" strokeWidth={1.75} />
+            ) : (
+              <SmilePlus className="w-4 h-4" strokeWidth={1.75} />
+            )}
+            {myMeta ? myMeta.label : tr('回應', 'React')}
+          </button>
+          {onOpenNote && (
+            <button
+              type="button"
+              onClick={onOpenNote}
+              data-testid={`moment-note-shortcut-${record.id}`}
+              className="inline-flex items-center gap-1.5 rounded-full border border-petal-rule bg-white px-3.5 py-1.5 font-body text-[13px] text-petal-ink-soft transition-colors hover:border-petal-rose hover:text-petal-ink active:scale-[0.97]"
+            >
+              <MessageCircle className="w-4 h-4" strokeWidth={1.75} />
+              {mine?.note ? tr('改一句', 'Edit note') : tr('說一句', 'Say something')}
+            </button>
+          )}
+        </div>
+        {trayOpen && <div onClick={stop}>{tray}</div>}
       </div>
     );
   }
@@ -187,13 +260,16 @@ const MomentResponseBar: React.FC<MomentResponseBarProps> = ({
 
   return (
     <div className="space-y-3" data-testid={`moment-response-detail-${record.id}`}>
-      {theirs && (
-        <div className="flex flex-wrap gap-1.5">
-          {responsePill(theirs, theirName, `moment-response-partner-${record.id}`)}
-        </div>
-      )}
+      {partnerBubble}
 
-      {chips}
+      <div className="space-y-1.5">
+        <p className="font-body text-xs text-petal-muted">
+          {myMeta
+            ? tr(`你回了「${myMeta.label}」，再點一次可以收回`, `You sent "${myMeta.label}". Tap it again to take it back`)
+            : tr(`讓${theirName}知道你的感覺`, `Let ${theirName} know how it felt`)}
+        </p>
+        {tray}
+      </div>
 
       {editingNote ? (
         <div className="space-y-2">
@@ -202,7 +278,7 @@ const MomentResponseBar: React.FC<MomentResponseBarProps> = ({
             onChange={(e) => setDraft(e.target.value)}
             maxLength={NOTE_MAX}
             autoFocus
-            placeholder={tr("想說一句什麼？", 'Want to say something?')}
+            placeholder={tr('想對 TA 說一句什麼？', 'Want to say something?')}
             data-testid={`moment-note-input-${record.id}`}
             className="w-full rounded-md border border-petal-rule bg-petal-cream px-3 py-2 font-body text-sm text-petal-ink placeholder:text-petal-muted focus:outline-none focus:border-petal-rose-deep resize-none min-h-[6.5rem] max-h-[40vh] overflow-y-auto"
           />
@@ -264,9 +340,11 @@ const MomentResponseBar: React.FC<MomentResponseBarProps> = ({
           type="button"
           onClick={() => setEditingNote(true)}
           data-testid={`moment-note-open-${record.id}`}
-          className="font-body text-[13px] text-petal-muted hover:text-petal-rose-deep transition-colors"
+          className="inline-flex items-center gap-1.5 rounded-full border border-petal-rule bg-white px-3.5 py-1.5 font-body text-[13px] text-petal-ink-soft transition-colors hover:border-petal-rose hover:text-petal-ink"
         >
-          {tr('說一句（', 'Say something (up to ')}{NOTE_MAX} {tr('字以內）', ' characters)')}
+          <MessageCircle className="w-4 h-4" strokeWidth={1.75} />
+          {tr('說一句話給 TA', 'Say something')}
+          <span className="text-[11px] text-petal-muted">{tr(`（${NOTE_MAX} 字內）`, `(${NOTE_MAX} chars)`)}</span>
         </button>
       )}
     </div>

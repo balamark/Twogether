@@ -138,6 +138,10 @@ export const FEATURE_INTROS_EN: Record<string, IntroCopy> = {
         a: 'Yes. Once paired, the calendar, intimacy records and achievements are shared. It is a diary for two, not a private notebook. The one exception is your daily mood and intimacy status: private by default, shown to your partner only when you choose to share it.',
       },
       {
+        q: 'What is the difference between Calendar and Memories?',
+        a: 'Both show the same records. The calendar shows your rhythm at a glance (which days, how far apart); Memories lists every moment, newest first, and is where you answer each other: tap React to pick an emoji (❤️ Love you, 🔥 Want more, 🤗 Hug again, ✨ Memorable) or Say something to leave a line. Your partner gets a notification.',
+      },
+      {
         q: 'What is cycle tracking for?',
         a: 'Turn it on in Settings and the calendar marks periods and predictions, so your partner can be a little more considerate at the right time.',
       },
