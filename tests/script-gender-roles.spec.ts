@@ -181,10 +181,13 @@ test.describe('Script gender role assignment', () => {
     ).toBeVisible({ timeout: 10000 });
     await page.waitForTimeout(2000);
 
-    // Location chip row lists the new location; clicking filters the list.
+    // Locations sit behind the collapsed 📍 toggle; open it, then a chip
+    // filters the list.
+    await page.getByTestId('roleplay-locations-toggle').click();
     const chip = page.getByTestId(`roleplay-location-chip-${location}`);
     await expect(chip).toBeVisible({ timeout: 5000 });
     await chip.click();
+    await expect(page.getByTestId('roleplay-location-clear')).toContainText(location);
     await expect(page.locator(`text=${title}`).first()).toBeVisible({ timeout: 5000 });
 
     // The script modal shows the 📍 location.
