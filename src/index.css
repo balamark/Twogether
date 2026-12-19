@@ -219,8 +219,10 @@ html { scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
 
 /* 資訊（blue / sky / indigo） */
 .dark .bg-blue-50,
+.dark .bg-sky-50,
 .dark .bg-sky-50\/40,
 .dark .bg-sky-50\/60 { background-color: #121D2F !important; }
+.dark .bg-sky-100,
 .dark .bg-sky-100\/80,
 .dark .bg-indigo-50\/80 { background-color: #172B4D !important; }
 .dark .text-blue-600,
