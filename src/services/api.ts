@@ -7,6 +7,7 @@ import { startApiTimer, recordApiTiming } from '../utils/perf';
 import { clearQueryCache, invalidateQueries } from './queryCache';
 import { cachingAdapter, clearResponseCache } from './responseCache';
 import { tr, getLocale } from '../i18n/tr';
+import type { DesireGaugeState, MyGauge } from '../utils/desireGauge';
 import { unsubscribeThisDevice } from './webPush';
 
 // Opt a single request OUT of the global `billing:limit-reached` → paywall
@@ -2605,6 +2606,52 @@ class ApiService {
     } catch (error: unknown) {
       console.error('Failed to delete cycle record:', error);
       this.throwApiError(error, tr('無法刪除週期紀錄', 'Couldn\'t delete the cycle record'));
+    }
+  }
+
+  // 想要指數 (desire gauge) — routes/desire-gauge.js. { available: false } for
+  // couples an admin hasn't switched it on for.
+  async getDesireGauge(): Promise<DesireGaugeState> {
+    try {
+      const response = await apiClient.get('/desire-gauge');
+      const data = response.data || {};
+      if (!data.available) return { available: false };
+      return { available: true, paired: !!data.paired, me: data.me, partner: data.partner ?? null };
+    } catch (error: unknown) {
+      console.error('Failed to fetch desire gauge:', error);
+      this.throwApiError(error, tr('想要指數暫時載入失敗，請重新整理頁面再試一次', 'Couldn\'t load the desire gauge. Refresh the page and try again'));
+    }
+  }
+
+  async updateDesireGauge(patch: Partial<Pick<MyGauge, 'enabled' | 'cadence_days' | 'display_name' | 'color' | 'notify_message'>>): Promise<Omit<MyGauge, 'resets'>> {
+    try {
+      const response = await apiClient.put('/desire-gauge', patch);
+      return response.data?.me;
+    } catch (error: unknown) {
+      console.error('Failed to update desire gauge:', error);
+      this.throwApiError(error, tr('想要指數設定沒有存成功，請稍後再試一次', 'Your desire gauge settings weren\'t saved. Try again in a moment'));
+    }
+  }
+
+  async createDesireGaugeReset(input: { resetDate?: string; note?: string }): Promise<MyGauge['resets'][number]> {
+    try {
+      const response = await apiClient.post('/desire-gauge/resets', {
+        reset_date: input.resetDate,
+        note: input.note?.trim() || null,
+      });
+      return response.data?.reset;
+    } catch (error: unknown) {
+      console.error('Failed to reset desire gauge:', error);
+      this.throwApiError(error, tr('歸零沒有存成功，量條維持原狀。請稍後再試一次', 'The reset wasn\'t saved, so the gauge is unchanged. Try again in a moment'));
+    }
+  }
+
+  async deleteDesireGaugeReset(id: string): Promise<void> {
+    try {
+      await apiClient.delete(`/desire-gauge/resets/${id}`);
+    } catch (error: unknown) {
+      console.error('Failed to delete desire gauge reset:', error);
+      this.throwApiError(error, tr('歸零紀錄沒有刪除成功，請稍後再試一次', 'The reset wasn\'t deleted. Try again in a moment'));
     }
   }
 

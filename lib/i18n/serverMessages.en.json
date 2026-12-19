@@ -1237,7 +1237,24 @@
 "無法取得手機推播狀態，請重新整理再試一次": "Couldn't load the push notification status. Refresh and try again.",
 "目前沒有可以送達的裝置，請在這台裝置重新開啟推播通知": "No device could receive it. Turn push notifications on again on this device.",
 "測試通知已送出，請查看你的裝置": "Test notification sent. Check your device.",
-"測試通知送出失敗，請稍後再試": "Couldn't send the test notification. Please try again in a moment."
+"測試通知送出失敗，請稍後再試": "Couldn't send the test notification. Please try again in a moment.",
+"想要指數目前是試用功能，只有受邀的伴侶可以使用。想試用的話，可以從選單的「意見回饋」告訴我們。": "The desire gauge is a trial feature for invited couples only. If you'd like to try it, tell us through Feedback in the menu.",
+"想要指數暫時載入失敗，請重新整理頁面再試一次。": "Couldn't load the desire gauge right now. Refresh the page and try again.",
+"enabled 必須是 true 或 false。": "enabled must be true or false.",
+"頻率請填 1 到 30 天之間的整數，例如「每 3 天一次」。": "Enter a whole number of days from 1 to 30, e.g. \"once every 3 days\".",
+"名稱最多 12 個字，請縮短一點再儲存。": "The name can be up to 12 characters. Shorten it a little, then save.",
+"請從設定裡提供的顏色中選一個。": "Pick one of the colors offered in Settings.",
+"通知訊息最多 80 個字，請縮短一點再儲存。": "The notification message can be up to 80 characters. Shorten it a little, then save.",
+"想要指數設定沒有存成功，請稍後再試一次；剛才的修改還沒生效。": "Your desire gauge settings weren't saved. Try again in a moment; the change hasn't taken effect yet.",
+"你的想要指數還沒開啟，所以沒有可以歸零的量條。到「設定 → 親密與身體」開啟後就能使用。": "Your desire gauge isn't on yet, so there's nothing to reset. Turn it on in Settings → Intimacy & body first.",
+"日期格式不正確，請用日曆重新選一天。": "That date isn't valid. Pick a day from the calendar again.",
+"不能歸零還沒到的日子，請選今天或之前的日期。": "You can't reset a day that hasn't come yet. Pick today or an earlier date.",
+"備註最多 200 個字，請縮短一點再儲存。": "The note can be up to 200 characters. Shorten it a little, then save.",
+"歸零沒有存成功，量條維持原狀。請稍後再試一次。": "The reset wasn't saved, so the gauge is unchanged. Try again in a moment.",
+"找不到這筆歸零紀錄，可能已經刪除了。請重新整理日曆看看。": "Couldn't find that reset; it may already be deleted. Refresh the calendar to check.",
+"歸零紀錄沒有刪除成功，請稍後再試一次。": "The reset wasn't deleted. Try again in a moment.",
+"這是排程專用的端點，只接受 App Engine cron 或帶有 CRON_SECRET 的請求。": "This endpoint is for scheduled jobs only: it accepts App Engine cron or a request carrying CRON_SECRET.",
+"想要指數排程執行失敗，下一次排程會再試。": "The desire gauge job failed; the next scheduled run will try again."
 },
 "patterns": [
 [
@@ -2235,6 +2252,14 @@
 [
 "最多可在 {0} 台裝置開啟推播，請先在舊裝置關閉推播後再試",
 "Push can be on for up to {0} devices. Turn it off on an old device first, then try again."
+],
+[
+"💧 {0}的{1}滿了",
+"💧 {0}'s {1} is full"
+],
+[
+"{0}到達 100% 了 💧",
+"{0} has reached 100% 💧"
 ]
 ]
 }

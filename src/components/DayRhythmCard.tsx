@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { addDays, daysBetween, rhythmForDate, rhythmPhase, type CyclePrediction, type RhythmPhase } from '../utils/cycle';
 import type { CycleRecord, DayMood, DayStatus, IntimacyIntention } from '../services/api';
 import type { IntimateRecord } from '../App';
@@ -47,6 +47,8 @@ interface DayRhythmCardProps {
   partnerNickname: string;
   onSaveStatus: (date: string, patch: DayStatusPatch) => void;
   onClearStatus: (date: string) => void;
+  /** Optional extra section (想要指數), shown after the cycle estimate. */
+  extraSection?: ReactNode;
 }
 
 // 親密節奏 day card — opened by tapping any calendar day. One modal holds the
@@ -71,6 +73,7 @@ export default function DayRhythmCard({
   partnerNickname,
   onSaveStatus,
   onClearStatus,
+  extraSection,
 }: DayRhythmCardProps) {
   const [editing, setEditing] = useState(false);
   const isFuture = date > todayYmd;
@@ -180,6 +183,8 @@ export default function DayRhythmCard({
               )}
             </section>
           )}
+
+          {extraSection}
 
           {/* ── 我的每日狀態 ── */}
           <section className="pt-4 border-t border-petal-rule-soft" data-testid="day-status-section">

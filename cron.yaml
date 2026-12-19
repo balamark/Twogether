@@ -1,0 +1,9 @@
+# App Engine cron (backed by Cloud Scheduler). Deployed by the "Deploy cron
+# jobs" step in .github/workflows/deploy.yml with `gcloud app deploy cron.yaml`.
+# Requests carry `X-Appengine-Cron: true`; routes/internal-cron.js trusts it
+# only on App Engine, where that header is stripped from outside requests.
+cron:
+  - description: "想要指數: notify partners whose gauge reached 100%"
+    url: /api/internal/cron/desire-gauge
+    schedule: every 1 hours
+    target: default

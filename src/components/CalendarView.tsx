@@ -11,6 +11,9 @@ import { apiService, newRecordClientId } from '../services/api';
 import { loadRecordDraft, saveRecordDraft, clearRecordDraft, draftHasContent } from '../utils/recordDraft';
 import { useAsyncAction } from '../hooks/useAsyncAction';
 import { Button } from './ui/Button';
+import DesireGaugeCard, { DesireGaugeDaySection } from './DesireGaugeCard';
+import { useDesireGauge } from '../hooks/useDesireGauge';
+import { gaugeDays as computeGaugeDays, gaugeInputFor, gaugeNameOf, paletteOf, type GaugeOwner } from '../utils/desireGauge';
 import MomentResponseBar from './MomentResponseBar';
 import { reactionMeta } from '../content/momentReactions';
 import { MomentCheckinCard, CheckinSummary } from './MomentCheckinCard';
@@ -605,6 +608,46 @@ const CalendarView = ({
   const cyclePrediction = React.useMemo(() => cycleEnabled ? predictCycle(cycleRecords) : null, [cycleEnabled, cycleRecords]);
   const rhythmDates = React.useMemo(() => cycleEnabled ? rhythmDateMap(cyclePrediction) : undefined, [cycleEnabled, cyclePrediction]);
 
+  // 想要指數 (desire gauge): admin-gated per couple; guests never load it.
+  const desireGauge = useDesireGauge(authState.isAuthenticated && !authState.isGuest);
+  const gaugeState = desireGauge.data;
+  const [gaugeOwner, setGaugeOwner] = useState<GaugeOwner>('partner');
+  const recordDateSet = React.useMemo(() => new Set(intimateRecords.map((r) => r.date)), [intimateRecords]);
+  const gaugeToday = todayYmd();
+  const gaugeRange = React.useMemo(() => {
+    const y = calendarMonth.getFullYear();
+    const m = calendarMonth.getMonth();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const last = new Date(y, m + 1, 0).getDate();
+    return { from: addDays(`${y}-${pad(m + 1)}-01`, -7), to: addDays(`${y}-${pad(m + 1)}-${pad(last)}`, 14) };
+  }, [calendarMonth]);
+  // Which gauge the calendar draws: the partner's by default (it's the one you
+  // act on), mine if that's the only one on or I switched to it.
+  const shownGaugeOwner: GaugeOwner | null = !gaugeState?.available
+    ? null
+    : gaugeOwner === 'partner' && gaugeState.partner?.enabled
+      ? 'partner'
+      : gaugeState.me?.enabled ? 'me' : gaugeState.partner?.enabled ? 'partner' : null;
+  const calendarGauge = React.useMemo(() => {
+    if (!shownGaugeOwner || !gaugeState) return undefined;
+    const input = gaugeInputFor(gaugeState, shownGaugeOwner, recordDateSet);
+    const settings = shownGaugeOwner === 'me' ? gaugeState.me : gaugeState.partner;
+    if (!input || !settings) return undefined;
+    return {
+      days: computeGaugeDays(input, gaugeRange.from, gaugeRange.to, gaugeToday),
+      palette: paletteOf(settings.color),
+      name: gaugeNameOf(settings),
+    };
+  }, [shownGaugeOwner, gaugeState, recordDateSet, gaugeRange, gaugeToday]);
+  const gaugeDayFor = (owner: GaugeOwner, day: string) => {
+    const input = gaugeState ? gaugeInputFor(gaugeState, owner, recordDateSet) : null;
+    return input ? computeGaugeDays(input, day, day, gaugeToday).get(day) ?? null : null;
+  };
+  const openGaugeSettings = () => {
+    try { sessionStorage.setItem('settingsScrollTo', 'settings-group-intimacy'); } catch { /* storage disabled */ }
+    setCurrentView('settings');
+  };
+
   // Maps every YYYY-MM-DD covered by a logged period to its CycleRecord, so a
   // tap on the calendar can find (and offer to undo) the period that owns it.
   const cycleRecordByDate = React.useMemo(() => {
@@ -975,6 +1018,19 @@ const CalendarView = ({
 
         {viewMode === 'calendar' && (
         <div className="bg-white rounded-md border border-petal-rule p-5 sm:p-6">
+          {gaugeState?.available && (
+            <DesireGaugeCard
+              state={gaugeState}
+              owner={gaugeOwner}
+              onOwnerChange={setGaugeOwner}
+              recordDates={recordDateSet}
+              today={gaugeToday}
+              partnerNickname={partnerNickname}
+              patchMe={desireGauge.patchMe}
+              onOpenSettings={openGaugeSettings}
+              showNotification={showNotification}
+            />
+          )}
           <CalendarHeatmap
             data={intimateRecords}
             year={calendarMonth.getFullYear()}
@@ -986,6 +1042,7 @@ const CalendarView = ({
             fertileDates={fertileDates}
             onNavigate={(y, m) => setCalendarMonth(new Date(y, m, 1))}
             rhythmDates={rhythmDates}
+            gauge={calendarGauge}
             selectedDay={dayCardDate}
             onDaySelect={(day) => setDayCardDate(day)}
           />
@@ -1442,6 +1499,17 @@ const CalendarView = ({
           partnerNickname={partnerNickname}
           onSaveStatus={saveDayStatus}
           onClearStatus={clearDayStatus}
+          extraSection={gaugeState?.available ? (
+            <DesireGaugeDaySection
+              date={dayCardDate}
+              state={gaugeState}
+              partnerNickname={partnerNickname}
+              myDay={gaugeDayFor('me', dayCardDate)}
+              partnerDay={gaugeDayFor('partner', dayCardDate)}
+              patchMe={desireGauge.patchMe}
+              showNotification={showNotification}
+            />
+          ) : null}
         />
       )}
 

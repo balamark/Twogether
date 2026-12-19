@@ -20,6 +20,8 @@ export const ENGINEER_LEXICON: Record<string, string> = {
   '設定': 'config.yaml',
   '個人化你們的愛情應用。': '調校 runtime 參數與環境變數。',
   '保存設定 →': 'git commit -m "chore: update config" →',
+  '儲存個人資料 →': 'git commit -m "chore: update profile" →',
+  '儲存里程碑 →': 'git commit -m "chore: update milestones" →',
   '保存中…': 'committing…',
   '已保存設定': 'Commit 成功 ● HEAD 已更新',
   '已更新': '200 OK ● Deploy 成功',

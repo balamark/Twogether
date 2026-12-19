@@ -300,6 +300,8 @@ export const ROUTES: GuestRoute[] = [
     db.cycle_records = t(db, 'cycle_records').filter((x) => x.id !== params.id);
     return ok();
   } },
+  // 想要指數 is an admin-gated trial for invited couples: never shown to guests.
+  { method: 'get', re: P('/desire-gauge'), handler: () => ok({ available: false }) },
   { method: 'get', re: P('/day-status'), handler: ({ db, query }) => {
     const from = query.get('from') || '0000';
     const to = query.get('to') || '9999';
