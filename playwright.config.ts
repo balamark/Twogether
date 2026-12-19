@@ -102,6 +102,9 @@ export default defineConfig({
         // Marketplace bot (tests/marketplace-bot-api.spec.ts). The author is the
         // shared e2e account global-setup registers. Not a production secret.
         MARKETPLACE_BOT_API_KEY: 'test-marketplace-bot-key',
+        // Bearer secret for /api/internal/cron/* (tests/desire-gauge-api.spec.ts).
+        // Prod uses App Engine's X-Appengine-Cron header instead.
+        CRON_SECRET: 'test-cron-secret',
         MARKETPLACE_BOT_AUTHOR_EMAIL: 'test-e2e@twogether.app',
         FRONTEND_URL: 'http://localhost:5174',
         // Deterministic + free: without this, a local .env with

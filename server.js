@@ -22,6 +22,8 @@ const coupleRoutes = require('./routes/couples');
 const loveMomentRoutes = require('./routes/love-moments');
 const cycleRecordRoutes = require('./routes/cycle-records');
 const dayStatusRoutes = require('./routes/day-status');
+const desireGaugeRoutes = require('./routes/desire-gauge');
+const internalCronRoutes = require('./routes/internal-cron');
 const photoRoutes = require('./routes/photos');
 const achievementRoutes = require('./routes/achievements');
 const coinRoutes = require('./routes/coins');
@@ -218,6 +220,9 @@ app.use('/api/couples', coupleRoutes);
 app.use('/api/love-moments', loveMomentRoutes);
 app.use('/api/cycle-records', cycleRecordRoutes);
 app.use('/api/day-status', dayStatusRoutes);
+app.use('/api/desire-gauge', desireGaugeRoutes);
+// App Engine cron jobs (cron.yaml). Auth lives in the router.
+app.use('/api/internal/cron', internalCronRoutes);
 app.use('/api/photos', photoRoutes);
 app.use('/api/achievements', achievementRoutes);
 app.use('/api/coins', coinRoutes);

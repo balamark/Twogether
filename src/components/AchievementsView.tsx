@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, type CSSProperties } from 'react';
 import { Send, Sparkles, RefreshCw, X, HelpCircle } from 'lucide-react';
 import apiService from '../services/api';
 import type { NudgeSuggestion, MomentCheckin } from '../services/api';
@@ -10,6 +10,7 @@ import { formatDate, formatYmdInTz } from '../utils/datetime';
 import { tr, dateLocale } from '../i18n/tr';
 import { RHYTHM_STRIP_BG, RHYTHM_STRIP_HEIGHT, rhythmOffsetLabel } from './rhythmDisplay';
 import type { RhythmDay } from '../utils/cycle';
+import { fullTag, gaugeDaySentence, pctLabel, type GaugeDay, type GaugePalette } from '../utils/desireGauge';
 import { computeMonthStats } from '../utils/intimacyStats';
 import { SLOT_LABELS, likedLabel } from './momentCheckinOptions';
 
@@ -404,9 +405,11 @@ interface CalendarHeatmapProps {
   fertileDates?: Set<string>;
   /** 親密節奏: days within ±5 of the predicted ovulation → offset + shade level. */
   rhythmDates?: Map<string, RhythmDay>;
+  /** 想要指數: the water level per day, drawn rising from the cell's bottom. */
+  gauge?: { days: Map<string, GaugeDay>; palette: GaugePalette; name: string };
 }
 
-export function CalendarHeatmap({ data, year, month, title, showMonthLabels = true, onNavigate, onDaySelect, selectedDay, periodDates, predictedPeriodDates, fertileDates, rhythmDates }: CalendarHeatmapProps) {
+export function CalendarHeatmap({ data, year, month, title, showMonthLabels = true, onNavigate, onDaySelect, selectedDay, periodDates, predictedPeriodDates, fertileDates, rhythmDates, gauge }: CalendarHeatmapProps) {
   const tz = useTimezone();
   // Use the viewer's tz for "now" so the default month/year reflects local
   // wall-clock (a Taipei viewer sees the Taipei month, not UTC's).
@@ -545,6 +548,16 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
           const isFertile = !!fertileDates && fertileDates.has(day.dateStr!);
           const rhythm = rhythmDates?.get(day.dateStr!);
           const rhythmText = rhythm ? rhythmOffsetLabel(rhythm.offset) : '';
+          // 想要指數: a fill only on days with a level (a record / reset day is 0).
+          const gaugeDay = gauge?.days.get(day.dateStr!);
+          const gaugeFill = gaugeDay && gaugeDay.level > 0 ? gaugeDay : null;
+          const gaugeFull = !!gaugeFill && gaugeFill.level >= 1 && !gaugeFill.predicted;
+          const gaugeText = gaugeDay && gauge && (gaugeFill || gaugeDay.reset === 'manual') ? gaugeDaySentence(gauge.name, gaugeDay) : '';
+          const gaugeStyle: CSSProperties | undefined = gaugeFill && gauge
+            ? gaugeFill.predicted
+              ? { borderColor: gauge.palette.l3, borderStyle: 'dashed' }
+              : gaugeFull ? { borderColor: gauge.palette.full } : undefined
+            : undefined;
           return (
             <button
               key={index}
@@ -553,12 +566,16 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
               data-testid={isToday ? 'calendar-today-cell' : undefined}
               data-date={day.dateStr}
               data-rhythm-level={rhythm?.level}
+              data-gauge-level={gaugeFill ? Math.round(gaugeFill.level * 100) : undefined}
+              data-gauge-state={gaugeFill ? (gaugeFill.predicted ? 'predicted' : gaugeFull ? 'full' : 'filling') : gaugeDay?.reset === 'manual' ? 'manual-reset' : undefined}
+              style={gaugeStyle}
               aria-label={[
                 day.date.toLocaleDateString(dateLocale(), { month: 'long', day: 'numeric' }),
                 day.count > 0 ? tr(`${day.count} 次記錄`, `${day.count} ${day.count === 1 ? 'record' : 'records'}`) : '',
                 isPeriod ? tr('月經', 'Period') : isPredictedPeriod ? tr('預測月經', 'Predicted period') : '',
                 isFertile ? tr('適合備孕', 'Fertile window') : '',
                 rhythmText,
+                gaugeText,
               ].filter(Boolean).join('，')}
               className={`
                 aspect-square rounded-sm border transition-all duration-200 hover:scale-110 hover:z-10 relative group cursor-pointer
@@ -568,8 +585,55 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
                 ${isSelected ? 'ring-2 ring-petal-rose-deep ring-offset-1 z-10' : ''}
               `}
             >
+              {gaugeFill && gauge && (
+                <>
+                  <span
+                    data-testid="gauge-fill"
+                    aria-hidden="true"
+                    className={`absolute inset-x-0 bottom-0 pointer-events-none ${gaugeFull ? 'rounded-sm' : 'rounded-b-sm'}`}
+                    style={{
+                      height: `${Math.round(gaugeFill.level * 100)}%`,
+                      background: gaugeFill.predicted
+                        ? `repeating-linear-gradient(135deg, ${gauge.palette.l1} 0 4px, ${gauge.palette.l2} 4px 8px)`
+                        : gaugeFull
+                          ? `linear-gradient(180deg, ${gauge.palette.l4}, ${gauge.palette.full})`
+                          : `linear-gradient(180deg, ${gauge.palette.l3}, ${gauge.palette.l4})`,
+                    }}
+                  />
+                  {gaugeFill.level >= 1 ? (
+                    <span
+                      data-testid="gauge-full-tag"
+                      aria-hidden="true"
+                      className="absolute inset-x-0 top-px text-center text-[8px] sm:text-[10px] font-bold leading-none pointer-events-none z-[1]"
+                      style={{ color: gaugeFill.predicted ? gauge.palette.text : '#fff' }}
+                    >
+                      {fullTag(gaugeFill)}
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="gauge-pct"
+                      aria-hidden="true"
+                      className="absolute inset-x-0 bottom-1 text-center text-[8px] sm:text-[10px] font-bold leading-none pointer-events-none z-[1]"
+                      style={gaugeFill.predicted ? { color: gauge.palette.text } : { color: '#fff', textShadow: '0 0 2px rgba(0,0,0,.35)' }}
+                    >
+                      {pctLabel(gaugeFill.level)}
+                    </span>
+                  )}
+                </>
+              )}
+              {gaugeDay?.reset === 'manual' && gauge && (
+                <span
+                  data-testid="gauge-manual-reset"
+                  className="absolute bottom-1 left-0.5 text-[10px] font-bold leading-none"
+                  style={{ color: gauge.palette.text }}
+                  title={tr('手動歸零', 'Reset to 0')}
+                  aria-hidden="true"
+                >
+                  ↺
+                </span>
+              )}
               <div className="absolute inset-0 flex items-center justify-center">
-                <span className={`text-xs ${isToday ? 'font-bold' : 'font-medium'} ${day.count >= 3 ? 'text-white' : isToday ? 'text-petal-ink' : 'text-gray-600'}`}>
+                <span className={`text-xs ${isToday || gaugeFull ? 'font-bold' : 'font-medium'} ${day.count >= 3 || gaugeFull ? 'text-white' : isToday ? 'text-petal-ink' : 'text-gray-600'}`}>
                   {day.date.getDate()}
                 </span>
               </div>
@@ -607,6 +671,7 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
                 {!isPeriod && isPredictedPeriod && <><br />{tr('⭕ 預測月經', '⭕ Predicted period')}</>}
                 {isFertile && <><br />{tr('🟢 適合備孕', '🟢 Fertile window')}</>}
                 {rhythm && <><br />{rhythmText}</>}
+                {gaugeText && <><br />💧 {gaugeText}</>}
               </div>
             </button>
           );
@@ -626,8 +691,20 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
           </div>
           <span>{tr('較多', 'More')}</span>
         </div>
-        {(periodDates || fertileDates || predictedPeriodDates || (rhythmDates && rhythmDates.size > 0)) && (
+        {(periodDates || fertileDates || predictedPeriodDates || (rhythmDates && rhythmDates.size > 0) || (gauge && gauge.days.size > 0)) && (
           <div className="flex flex-wrap items-center gap-3">
+            {gauge && gauge.days.size > 0 && (
+              <span className="flex items-center gap-1" data-testid="gauge-legend">
+                <span
+                  aria-hidden="true"
+                  className="inline-block w-3 h-3 rounded-sm border border-gray-200"
+                  style={{ background: `linear-gradient(0deg, ${gauge.palette.l4} 60%, #f3f4f6 60%)` }}
+                />
+                {tr(`水位＝${gauge.name}`, `Water level = ${gauge.name}`)}
+                <span aria-hidden="true" className="inline-block w-3 h-3 rounded-sm ml-1" style={{ background: gauge.palette.full }} />
+                {tr('滿了💧', 'Full💧')}
+              </span>
+            )}
             {periodDates && periodDates.size > 0 && (
               <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-red-500" /> {tr('月經', 'Period')}</span>
             )}

@@ -325,6 +325,18 @@ jobs:
           envsubst < app.yaml > app.yaml.tmp && mv app.yaml.tmp app.yaml
           gcloud app deploy --quiet --project=${{ env.PROJECT_ID }}
 
+      # Scheduled jobs (cron.yaml → Cloud Scheduler), e.g. the hourly 想要指數
+      # 100% notification. Separate step that can't fail the app deploy: the
+      # deployer needs Cloud Scheduler rights (roles/cloudscheduler.admin) and
+      # the Cloud Scheduler API enabled; until then this step warns and the
+      # notifications don't go out, but the app is unaffected.
+      - name: Deploy cron jobs
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: |
+          gcloud app deploy cron.yaml --quiet --project=${{ env.PROJECT_ID }} \
+            || { echo "::warning::cron.yaml deploy failed — enable the Cloud Scheduler API and grant the deployer roles/cloudscheduler.admin"; exit 1; }
+
       # Regression guard for the blank-page outage (2026-07-04): the served
       # index.html must be able to load every asset it references. Catches any
       # index.html ↔ static-files drift (e.g. GAE rebuilding the frontend with

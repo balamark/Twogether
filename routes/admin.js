@@ -823,6 +823,63 @@ adminApiRouter.post('/ai-downvotes/:id/curate', express.json(), async (req, res)
   }
 });
 
+// ── 想要指數 (desire gauge): per-couple trial switch ─────────────────────────
+// Off for everyone by default (couples.desire_gauge_enabled, migration 125).
+// An admin turns it on for one couple by either partner's email; then each
+// partner opts in from Settings. Returns no gauge contents, only who has it.
+const DESIRE_GAUGE_LIST_SQL = `
+  SELECT c.id AS couple_id, c.desire_gauge_enabled,
+         u1.email AS user1_email, u1.nickname AS user1_nickname,
+         u2.email AS user2_email, u2.nickname AS user2_nickname,
+         COALESCE(g1.enabled, FALSE) AS user1_gauge_on,
+         COALESCE(g2.enabled, FALSE) AS user2_gauge_on
+    FROM couples c
+    JOIN users u1 ON u1.id = c.user1_id
+    LEFT JOIN users u2 ON u2.id = c.user2_id
+    LEFT JOIN desire_gauges g1 ON g1.user_id = c.user1_id
+    LEFT JOIN desire_gauges g2 ON g2.user_id = c.user2_id`;
+
+adminApiRouter.get('/desire-gauge/couples', async (req, res) => {
+  try {
+    const r = await db.query(`${DESIRE_GAUGE_LIST_SQL} WHERE c.desire_gauge_enabled = TRUE ORDER BY u1.email`);
+    res.json({ couples: r.rows });
+  } catch (err) {
+    logError('Admin desire-gauge list failed', { err: err.message });
+    res.status(500).json({ error: '想要指數名單載入失敗，請重新整理再試一次。' });
+  }
+});
+
+// POST /api/admin/desire-gauge { email, enabled } — switch it for that
+// person's couple (both partners).
+adminApiRouter.post('/desire-gauge', express.json(), async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const { enabled } = req.body || {};
+  if (!email || typeof enabled !== 'boolean') {
+    return res.status(400).json({ error: '請輸入其中一位伴侶的 Email，並選擇開啟或關閉。' });
+  }
+  try {
+    const u = await db.query(`SELECT id FROM users WHERE LOWER(email) = $1`, [email]);
+    if (!u.rows[0]) {
+      return res.status(404).json({ error: `找不到 ${email} 這個帳號，請確認 Email 是否拼對。` });
+    }
+    const upd = await db.query(
+      `UPDATE couples SET desire_gauge_enabled = $2
+        WHERE user1_id = $1 OR user2_id = $1
+        RETURNING id`,
+      [u.rows[0].id, enabled]
+    );
+    if (!upd.rows[0]) {
+      return res.status(409).json({ error: `${email} 還沒有伴侶空間（沒有 couples 資料），請對方先登入一次 App 再開啟。` });
+    }
+    const row = await db.query(`${DESIRE_GAUGE_LIST_SQL} WHERE c.id = $1`, [upd.rows[0].id]);
+    logInfo('admin.desire_gauge.toggled', { coupleId: upd.rows[0].id, enabled });
+    res.json({ success: true, couple: row.rows[0] });
+  } catch (err) {
+    logError('Admin desire-gauge toggle failed', { err: err.message });
+    res.status(500).json({ error: '想要指數開關更新失敗，請稍後再試一次。' });
+  }
+});
+
 // GET /api/admin/feature-flags — list every known flag with its label +
 // description + current on/off state for the dashboard toggles.
 adminApiRouter.get('/feature-flags', async (req, res) => {
@@ -1963,6 +2020,27 @@ const ADMIN_HTML = `<!doctype html>
               <th>功能</th>
               <th>說明</th>
               <th class="num">狀態</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <h3 style="margin:28px 0 6px;font-weight:500;font-size:14px">想要指數（指定伴侶開啟）</h3>
+      <p class="sub">試用功能，預設全部關閉。輸入其中一位伴侶的 Email，就會替這對伴侶開啟或關閉；開啟後，兩人各自在「設定 → 親密與身體」決定要不要使用。</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <input id="dgEmail" type="email" placeholder="伴侶的 Email" style="min-width:240px" data-testid="admin-desire-gauge-email">
+        <button id="dgOn" data-testid="admin-desire-gauge-on">開啟</button>
+        <button id="dgOff" data-testid="admin-desire-gauge-off">關閉</button>
+        <span id="dgStatusMsg" class="muted" style="font-size:12px"></span>
+      </div>
+      <div style="overflow-x:auto">
+        <table id="dgTable">
+          <thead>
+            <tr>
+              <th>伴侶 1</th>
+              <th>伴侶 2</th>
+              <th class="num">操作</th>
             </tr>
           </thead>
           <tbody></tbody>
@@ -3388,6 +3466,58 @@ const ADMIN_HTML = `<!doctype html>
       }
     }
 
+    // ── 想要指數 per-couple switch ──────────────────────────────────────────
+    function dgPerson(email, nick, on) {
+      if (!email) return '<span class="muted">（尚未配對）</span>';
+      return '<div>' + esc(nick || '') + '</div><div class="muted" style="font-size:11px">' + esc(email) +
+        '</div><div style="font-size:11px">' + (on ? '<span class="badge yes">已啟用</span>' : '<span class="badge no">未啟用</span>') + '</div>';
+    }
+    async function loadDesireGauge() {
+      try {
+        var res = await fetch('/api/admin/desire-gauge/couples');
+        var body = await res.json();
+        if (!res.ok) throw new Error(body.error || res.status);
+        var tbody = document.querySelector('#dgTable tbody');
+        var rows = body.couples || [];
+        if (rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="3" class="muted">還沒有任何伴侶開啟想要指數。在上方輸入 Email 即可開啟。</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(function (c) {
+          return '<tr>' +
+            '<td>' + dgPerson(c.user1_email, c.user1_nickname, c.user1_gauge_on) + '</td>' +
+            '<td>' + dgPerson(c.user2_email, c.user2_nickname, c.user2_gauge_on) + '</td>' +
+            '<td class="num"><button data-dg-off data-email="' + esc(c.user1_email) + '">關閉</button></td>' +
+            '</tr>';
+        }).join('');
+        tbody.querySelectorAll('button[data-dg-off]').forEach(function (btn) {
+          btn.addEventListener('click', function () { setDesireGauge(btn.getAttribute('data-email'), false); });
+        });
+      } catch (e) {
+        $('dgStatusMsg').textContent = '名單載入失敗：' + e.message;
+      }
+    }
+    async function setDesireGauge(email, enabled) {
+      email = (email || '').trim();
+      if (!email) { $('dgStatusMsg').textContent = '請先輸入其中一位伴侶的 Email。'; return; }
+      $('dgStatusMsg').textContent = '處理中…';
+      try {
+        var res = await fetch('/api/admin/desire-gauge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email, enabled: enabled }),
+        });
+        var body = await res.json();
+        if (!res.ok) throw new Error(body.error || res.status);
+        $('dgStatusMsg').textContent = (enabled ? '已開啟：' : '已關閉：') + email;
+        loadDesireGauge();
+      } catch (e) {
+        $('dgStatusMsg').textContent = '更新失敗：' + e.message;
+      }
+    }
+    $('dgOn').addEventListener('click', function () { setDesireGauge($('dgEmail').value, true); });
+    $('dgOff').addEventListener('click', function () { setDesireGauge($('dgEmail').value, false); });
+
     // Lazy-load the reviews + pool + roleplay + ai-usage + flags tabs the first
     // time they're opened.
     var reviewsLoaded = false, feedbackLoaded = false, poolLoaded = false, couponsLoaded = false, altSamplesLoaded = false, nudgeTonesLoaded = false, roleplayLoaded = false, aiUsageLoaded = false, flagsLoaded = false, storiesLoaded = false, pollsLoaded = false, aiDownvotesLoaded = false;
@@ -3404,7 +3534,7 @@ const ADMIN_HTML = `<!doctype html>
       if (panel === 'roleplay') btn.addEventListener('click', function () { if (!roleplayLoaded) { roleplayLoaded = true; loadRoleplay(); } });
       if (panel === 'ai-usage') btn.addEventListener('click', function () { if (!aiUsageLoaded) { aiUsageLoaded = true; loadAiUsage(); } });
       if (panel === 'ai-downvotes') btn.addEventListener('click', function () { if (!aiDownvotesLoaded) { aiDownvotesLoaded = true; loadDownvotes(); } });
-      if (panel === 'flags') btn.addEventListener('click', function () { if (!flagsLoaded) { flagsLoaded = true; loadFlags(); } });
+      if (panel === 'flags') btn.addEventListener('click', function () { if (!flagsLoaded) { flagsLoaded = true; loadFlags(); loadDesireGauge(); } });
     });
 
     $('apply').addEventListener('click', function () {
