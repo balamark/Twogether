@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { Heart, FileText, Plus, Filter, Play, Eye, Pencil, X, Store, ArrowDownWideNarrow, LayoutGrid, List, Gamepad2, ChevronDown, ArrowUp, ChevronLeft, ChevronRight, Share2, Search, SlidersHorizontal } from 'lucide-react';
+import { Heart, FileText, Plus, Filter, Play, Pencil, X, Store, ArrowDownWideNarrow, LayoutGrid, List, Gamepad2, ChevronDown, ArrowUp, ChevronLeft, ChevronRight, Share2, Search, SlidersHorizontal } from 'lucide-react';
 import type { Notification } from './ErrorNotification';
 import { useScrollLock } from '../hooks/useScrollLock';
 import { useHistoryState } from '../hooks/useHistoryState';
@@ -228,6 +228,9 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
   const [activeTag, setActiveTag] = useState<string | null>(null);
   // Scenario-location filter (場景地點) — an extra AND filter like activeTag.
   const [activeLocation, setActiveLocation] = useState<string | null>(null);
+  // Locations can number in the dozens, so (like tags) they live behind a
+  // collapsed 「📍 地點」 toggle instead of taking over the page.
+  const [showAllLocations, setShowAllLocations] = useState(false);
   const [collectionView, setCollectionView] = usePersistedViewMode('roleplayView:collection', 'grid');
   const [marketplaceView, setMarketplaceView] = usePersistedViewMode('roleplayView:marketplace', 'list');
 
@@ -641,17 +644,27 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
     script: RoleplayScript;
     badge?: React.ReactNode;
     metaLine?: React.ReactNode;
-    actions: React.ReactNode;
+    actions?: React.ReactNode;
+    /** Opens the script — the whole row is the tap target (no 查看 button). */
     onClick?: () => void;
+    openTestId?: string;
   }) => {
     const meta = CATEGORY_META[opts.script.category];
     return (
       <div
         key={opts.key}
         data-testid={opts.testId}
-        onClick={opts.onClick}
-        className={`flex items-center gap-3 px-3.5 py-3 bg-white border border-petal-rule rounded-lg shadow-sm hover:border-petal-rose transition-colors ${opts.onClick ? 'cursor-pointer' : ''}`}
+        className="relative flex items-center gap-3 px-3.5 py-3 bg-white border border-petal-rule rounded-lg shadow-sm hover:border-petal-rose transition-colors"
       >
+        {opts.onClick && (
+          <button
+            type="button"
+            onClick={opts.onClick}
+            data-testid={opts.openTestId}
+            aria-label={tr(`查看 ${opts.script.title}`, `View ${opts.script.title}`)}
+            className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-petal-rose"
+          />
+        )}
         <span className="w-10 h-10 inline-flex items-center justify-center text-2xl flex-shrink-0" aria-hidden>
           {meta?.emoji}
         </span>
@@ -667,12 +680,14 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
           </p>
           {opts.metaLine}
         </div>
-        <div
-          className="flex items-center gap-1.5 flex-shrink-0"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {opts.actions}
-        </div>
+        {opts.actions && (
+          <div
+            className="relative z-10 flex items-center gap-1.5 flex-shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {opts.actions}
+          </div>
+        )}
       </div>
     );
   };
@@ -806,19 +821,47 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                 <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAllTags ? '' : '-rotate-90'}`} strokeWidth={1.5} />
               </button>
             )}
+            {allLocations.length > 0 && (
+              <button
+                onClick={() => setShowAllLocations((v) => !v)}
+                data-testid="roleplay-locations-toggle"
+                aria-expanded={showAllLocations}
+                className={`flex items-center gap-1 px-3 sm:px-3.5 py-1.5 rounded-full transition-colors border min-h-[36px] font-body text-[13px] font-medium max-w-full ${
+                  activeLocation
+                    ? 'bg-petal-rose-deep text-petal-cream border-petal-rose-deep'
+                    : 'bg-transparent text-petal-ink-soft border-petal-rule hover:border-petal-ink hover:text-petal-ink'
+                }`}
+              >
+                <span className="truncate">{activeLocation ? `📍 ${activeLocation}` : tr(`📍 地點（${allLocations.length}）`, `📍 Locations (${allLocations.length})`)}</span>
+                <ChevronDown className={`w-3.5 h-3.5 flex-shrink-0 transition-transform ${showAllLocations ? '' : '-rotate-90'}`} strokeWidth={1.5} />
+              </button>
+            )}
           </div>
 
           {/* Active tag pill (when the panel is collapsed) — quick clear. */}
-          {activeTag && !showAllTags && (
-            <div className="mt-2">
-              <button
-                onClick={() => setActiveTag(null)}
-                data-testid="roleplay-tag-clear"
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-petal-rose-deep text-petal-cream text-xs font-body"
-              >
-                #{activeTag}
-                <X className="w-3 h-3" strokeWidth={1.5} />
-              </button>
+          {((activeTag && !showAllTags) || (activeLocation && !showAllLocations)) && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {activeTag && !showAllTags && (
+                <button
+                  onClick={() => setActiveTag(null)}
+                  data-testid="roleplay-tag-clear"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-petal-rose-deep text-petal-cream text-xs font-body"
+                >
+                  #{activeTag}
+                  <X className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+              )}
+              {activeLocation && !showAllLocations && (
+                <button
+                  onClick={() => setActiveLocation(null)}
+                  data-testid="roleplay-location-clear"
+                  aria-label={tr(`清除地點篩選：${activeLocation}`, `Clear location filter: ${activeLocation}`)}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-petal-rose-deep text-petal-cream text-xs font-body"
+                >
+                  📍 {activeLocation}
+                  <X className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+              )}
             </div>
           )}
 
@@ -845,17 +888,20 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
             </div>
           )}
 
-          {/* Scenario-location chips (場景地點) — only when any script has one.
-              Click to filter; click the active chip again to clear. */}
-          {allLocations.length > 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="roleplay-location-chips">
-              <span className="font-body text-[11px] text-petal-muted mr-0.5">{tr('📍 地點', '📍 Location')}</span>
+          {/* Scenario-location panel (場景地點) — collapsed behind the 📍 toggle.
+              Picking a location filters and folds the panel back up; click
+              the active chip again to clear. */}
+          {showAllLocations && allLocations.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 p-3 rounded-md border border-petal-rule bg-petal-cream-2/40" data-testid="roleplay-location-chips">
               {allLocations.map((loc) => {
                 const active = activeLocation === loc;
                 return (
                   <button
                     key={loc}
-                    onClick={() => setActiveLocation(active ? null : loc)}
+                    onClick={() => {
+                      setActiveLocation(active ? null : loc);
+                      if (!active) setShowAllLocations(false);
+                    }}
                     data-testid={`roleplay-location-chip-${loc}`}
                     className={`px-2.5 py-1 rounded-full border text-xs font-body transition-colors ${
                       active
@@ -890,9 +936,17 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
               <div
                 key={script.id ?? index}
                 data-testid={script.isCustom ? `script-card-custom-${script.id}` : undefined}
-                className="bg-white border border-petal-rule rounded-md p-4 hover:border-petal-rose transition-colors"
+                className="relative bg-white border border-petal-rule rounded-md p-4 hover:border-petal-rose transition-colors"
               >
-                <div className="flex items-start gap-3 sm:gap-4 mb-2">
+                {/* The whole card opens the script — no separate 查看 button. */}
+                <button
+                  type="button"
+                  onClick={() => handleViewScript(script)}
+                  data-testid={script.isCustom ? `script-card-custom-view-button-${script.id}` : `script-list-view-button-${index}`}
+                  aria-label={tr(`查看 ${script.title}`, `View ${script.title}`)}
+                  className="absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-petal-rose"
+                />
+                <div className="flex items-start gap-3 sm:gap-4">
                   <div className="w-24 h-24 sm:w-28 sm:h-28 md:w-36 md:h-36 rounded-md flex-shrink-0 overflow-hidden border border-petal-rule bg-petal-cream-2">
                     {renderThumb(script, 'w-full h-full')}
                   </div>
@@ -910,7 +964,7 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                           <span data-testid={`script-new-badge-${script.id}`} className="flex-shrink-0 px-1.5 py-0.5 font-body text-[10px] font-medium uppercase tracking-[0.1em] rounded-full bg-petal-rose-deep text-petal-cream">New</span>
                         )}
                       </div>
-                      <FavoriteButton scriptId={script.id} className="flex-shrink-0 w-7 h-7 hover:bg-petal-cream-2" />
+                      <FavoriteButton scriptId={script.id} className="relative z-10 flex-shrink-0 w-7 h-7 hover:bg-petal-cream-2" />
                     </div>
                     <p className="font-body text-sm text-petal-ink-soft mt-1 leading-relaxed line-clamp-2">{script.scenario}</p>
                     {script.isCustom && script.createdAt && (
@@ -920,39 +974,31 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                     )}
                   </div>
                 </div>
+                {script.isCustom && (
                 <div className="flex items-center justify-end flex-wrap gap-1.5 mt-3">
-                  {script.isCustom && onEditScript && (
+                  {onEditScript && (
                     <button
                       onClick={() => onEditScript(script)}
                       data-testid={`script-edit-button-${script.id}`}
-                      className="border border-petal-rule text-petal-ink-soft hover:border-petal-ink hover:text-petal-ink px-3 py-1 rounded-full font-body text-xs transition-colors"
+                      className="relative z-10 border border-petal-rule text-petal-ink-soft hover:border-petal-ink hover:text-petal-ink px-3 py-1 rounded-full font-body text-xs transition-colors"
                       aria-label={tr(`編輯 ${script.title}`, `Edit ${script.title}`)}
                     >
                       <Pencil className="w-3 h-3 inline mr-1" strokeWidth={1.5} />
                       {tr('編輯', 'Edit')}
                     </button>
                   )}
-                  {script.isCustom && (
-                    <button
-                      onClick={() => handleShareScript(script)}
-                      disabled={sharingId === script.id}
-                      data-testid={`script-card-custom-share-button-${script.id}`}
-                      className="border border-petal-rule text-petal-ink-soft hover:border-petal-ink hover:text-petal-ink px-3 py-1 rounded-full font-body text-xs transition-colors disabled:opacity-50"
-                      aria-label={tr(`分享 ${script.title} 給伴侶`, `Share ${script.title} with your partner`)}
-                    >
-                      <Share2 className="w-3 h-3 inline mr-1" strokeWidth={1.5} />
-                      {sharingId === script.id ? tr('分享中', 'Sharing') : tr('分享', 'Share')}
-                    </button>
-                  )}
                   <button
-                    onClick={() => handleViewScript(script)}
-                    data-testid={script.isCustom ? `script-card-custom-view-button-${script.id}` : `script-list-view-button-${index}`}
-                    className="bg-petal-ink text-petal-cream px-3 py-1 rounded-full font-body text-xs hover:bg-pink-700 transition-colors"
+                    onClick={() => handleShareScript(script)}
+                    disabled={sharingId === script.id}
+                    data-testid={`script-card-custom-share-button-${script.id}`}
+                    className="relative z-10 border border-petal-rule text-petal-ink-soft hover:border-petal-ink hover:text-petal-ink px-3 py-1 rounded-full font-body text-xs transition-colors disabled:opacity-50"
+                    aria-label={tr(`分享 ${script.title} 給伴侶`, `Share ${script.title} with your partner`)}
                   >
-                    <Eye className="w-3 h-3 inline mr-1" strokeWidth={1.5} />
-                    {tr('查看', 'View')}
+                    <Share2 className="w-3 h-3 inline mr-1" strokeWidth={1.5} />
+                    {sharingId === script.id ? tr('分享中', 'Sharing') : tr('分享', 'Share')}
                   </button>
                 </div>
+                )}
               </div>
             ))}
           </div>
@@ -963,6 +1009,8 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                 key: script.id ?? index,
                 testId: script.isCustom ? `script-card-custom-${script.id}` : undefined,
                 script,
+                onClick: () => handleViewScript(script),
+                openTestId: script.isCustom ? `script-card-custom-view-button-${script.id}` : `script-list-view-button-${index}`,
                 badge: (
                   <>
                     <span className="font-body text-[10px] uppercase tracking-[0.1em] px-2 py-0.5 rounded-full border border-petal-rule text-petal-muted flex-shrink-0">
@@ -1004,14 +1052,6 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                         {sharingId === script.id ? tr('分享中', 'Sharing') : tr('分享', 'Share')}
                       </button>
                     )}
-                    <button
-                      onClick={() => handleViewScript(script)}
-                      data-testid={script.isCustom ? `script-card-custom-view-button-${script.id}` : `script-list-view-button-${index}`}
-                      className="bg-petal-ink text-petal-cream px-3 py-1 rounded-full font-body text-xs hover:bg-pink-700 transition-colors"
-                    >
-                      <Eye className="w-3 h-3 inline mr-1" strokeWidth={1.5} />
-                      {tr('查看', 'View')}
-                    </button>
                   </>
                 ),
               })
@@ -1093,6 +1133,7 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                     testId: `marketplace-favorite-card-${m.id}`,
                     script: marketplaceToRoleplay(m),
                     onClick: () => setMarketplaceDetailId(m.id),
+                    openTestId: `marketplace-favorite-view-${m.id}`,
                     metaLine: (
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="font-body text-[11px] text-petal-muted truncate">by {m.authorName}</span>
@@ -1107,15 +1148,6 @@ const RoleplayView: React.FC<RoleplayViewProps> = ({
                         <span className="hidden sm:inline-flex">
                           <FavoriteButton scriptId={m.id} className="w-7 h-7 hover:bg-petal-cream-2" />
                         </span>
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); setMarketplaceDetailId(m.id); }}
-                          data-testid={`marketplace-favorite-view-${m.id}`}
-                          className="bg-petal-ink text-petal-cream px-3 py-1 rounded-full font-body text-xs hover:bg-pink-700 transition-colors"
-                        >
-                          <Eye className="w-3 h-3 inline mr-1" strokeWidth={1.5} />
-                          {tr('查看', 'View')}
-                        </button>
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); handleMarketplacePlay(m); }}
