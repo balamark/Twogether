@@ -76,6 +76,9 @@ adds a fragment file in `changelog/`; CI compiles them into the block below —
 see `CLAUDE.md`.)
 
 <!-- changelog:begin (generated from changelog/*.md — edit those, not this) -->
+### 2026-12-17
+- **劇本列表更清爽**：場景地點收進「📍 地點」下拉選單，不再佔滿整個版面；選好地點後自動收起，點標籤上的 ✕ 即可清除。劇本卡片拿掉「查看」按鈕，點卡片任何位置都能直接打開劇本，標題和簡介能顯示得更完整。
+
 ### 2026-12-14
 - **手機上也能刪除記錄**: 回憶列表每筆記錄右上角的垃圾桶，以前要滑鼠移過去才會出現，所以手機上根本看不到；現在手機上一直都在，按下去會先跳出確認，不會誤刪。
 
