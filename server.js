@@ -69,6 +69,7 @@ const { requestContext } = require('./middleware/request-context');
 const { JWT_EXPIRES_IN, JWT_EXPIRES_IN_MS } = require('./middleware/auth');
 const { adminAuth } = require('./middleware/adminAuth');
 const { localeMiddleware } = require('./middleware/locale');
+const { aiRefusalMiddleware } = require('./middleware/aiRefusal');
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -215,6 +216,9 @@ app.get('/health', (req, res) => {
 // API routes
 // X-Locale: en → user-facing response strings are translated (middleware/locale.js).
 app.use('/api', localeMiddleware);
+// AI safety-classifier declines → specific 422 AI_REFUSED instead of the route's
+// generic 500 (middleware/aiRefusal.js). After locale so the message translates.
+app.use('/api', aiRefusalMiddleware);
 app.use('/api/auth', authRoutes);
 app.use('/api/couples', coupleRoutes);
 app.use('/api/love-moments', loveMomentRoutes);

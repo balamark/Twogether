@@ -369,6 +369,7 @@
 "金錢": "Money",
 "原始文字需在 1–4000 字之間": "The original text must be 1–4000 characters",
 "AI 解析失敗，請稍後再試": "The AI couldn't process this. Please try again in a moment",
+"AI 這次沒有處理這段內容（內容觸發了安全審查）。請換個說法，或刪去較激烈、敏感的細節後再試一次；也可以先不用 AI，自己直接寫下來。": "The AI didn't process this text this time (it was flagged by a safety check). Try rephrasing it, or remove the most intense or sensitive details and try again. You can also skip the AI and write it yourself.",
 "開場訊息需在 1–2000 字之間": "The opening message must be 1–2000 characters",
 "您還沒有完整的情侶關係": "Your couple isn't fully set up yet",
 "伴侶分享了一個情境": "Your partner shared a situation",
