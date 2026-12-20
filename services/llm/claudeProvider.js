@@ -5,7 +5,15 @@
 //   { title, summary, emotions, tags, toxicityFlags, versions: {neutral, firm, warm} }
 //
 // Notes:
-// - Uses Claude Haiku 4.5 (cheap + fast, ideal for short rewrites).
+// - Uses Claude Haiku 5.5 (cheap + fast, ideal for short rewrites). Every call
+//   forces a tool (tool_choice: tool), which on Haiku 5.5 skips adaptive
+//   thinking, so latency stays Haiku-class and no thinking tokens are billed.
+//   Sonnet 5.5 / Opus 5.5 reject a forced tool_choice with a 400, so pinning
+//   either via ANTHROPIC_MODEL / ANTHROPIC_JUDGE_MODEL would need the calls
+//   moved to tool_choice auto + strict tools first.
+// - A safety-classifier decline (stop_reason "refusal") is thrown as
+//   AiRefusalError (error_code AI_REFUSED); middleware/aiRefusal.js turns the
+//   route's generic 500 into a specific, actionable 422.
 // - The system prompt is `cache_control: ephemeral` so the 5-minute prompt
 //   cache amortizes it across consecutive previews from the same couple.
 // - Output is forced into JSON via a tool-use schema for determinism.
@@ -32,8 +40,14 @@ const {
 } = require('../../lib/reflectionJudge');
 const { getCuratedExamples, buildExamplesBlock } = require('../../lib/judgeExamples');
 const { getRequestContext } = require('../../middleware/request-context');
+const { AiRefusalError, markRefusal, clearRefusal } = require('../../lib/aiRefusal');
 
-const MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-4-5-20251001';
+const MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
+
+// MAX_TOKENS note: Haiku 5.5's tokenizer counts the same text as ~30% more
+// tokens than Haiku 4.5's, so every max_tokens cap in this file was raised by
+// ~30% when the default moved to Haiku 5.5 (e.g. 1024 → 1400, 512 → 700).
+// Lowering one back risks cutting a forced tool_use off mid-JSON.
 
 // The judge (second-layer review) can run on a different model than the primary
 // generator; defaults to the same one. A stronger model (e.g. sonnet) can be
@@ -49,21 +63,39 @@ const REFLECTION_JUDGE_ENABLED = !['0', 'false', 'off'].includes(
 const JUDGE_TIMEOUT_MS = Number(process.env.REFLECTION_JUDGE_TIMEOUT_MS || 20000);
 
 // Per-million-token prices (USD). Keep in sync with
-// https://docs.anthropic.com/en/docs/about-claude/pricing — Haiku 4.5 row.
-// Cache write = 1.25× input; cache read = 0.10× input.
+// https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12).
+// cacheWrite = 5-minute cache write. Unknown models return null (cost logs show
+// blank), so add a row here before pinning a new model via ANTHROPIC_MODEL.
+//
+// Haiku 5.5 has two rate cards chosen by prompt length: prompts over 100K
+// tokens (input + cache read + cache write) are billed at `long`.
+const LONG_PROMPT_TOKENS = 100_000;
 const PRICING = {
-  'claude-haiku-4-5-20251001': { in: 1.0, out: 5.0, cacheWrite: 1.25, cacheRead: 0.1 },
-  'claude-sonnet-4-6':         { in: 3.0, out: 15.0, cacheWrite: 3.75, cacheRead: 0.3 },
-  'claude-opus-4-7':           { in: 15.0, out: 75.0, cacheWrite: 18.75, cacheRead: 1.5 },
+  'claude-haiku-5-5': {
+    in: 0.1, out: 0.5, cacheWrite: 0.125, cacheRead: 0.01,
+    long: { in: 0.5, out: 2.5, cacheWrite: 0.625, cacheRead: 0.05 },
+  },
+  'claude-haiku-4-5':  { in: 1.0, out: 5.0, cacheWrite: 1.25, cacheRead: 0.1 },
+  'claude-sonnet-5-5': { in: 2.0, out: 10.0, cacheWrite: 2.5, cacheRead: 0.1 },
+  'claude-sonnet-4-6': { in: 3.0, out: 15.0, cacheWrite: 3.75, cacheRead: 0.3 },
+  'claude-opus-5-5':   { in: 4.0, out: 20.0, cacheWrite: 5.0, cacheRead: 0.2 },
+  'claude-opus-4-7':   { in: 5.0, out: 25.0, cacheWrite: 6.25, cacheRead: 0.5 },
 };
 
+// `claude-haiku-4-5-20251001` and the like price as their undated alias.
+function pricingFor(model) {
+  if (!model) return null;
+  return PRICING[model] || PRICING[String(model).replace(/-\d{8}$/, '')] || null;
+}
+
 function estimateCostUSD(model, usage) {
-  const p = PRICING[model];
-  if (!p) return null;
+  const card = pricingFor(model);
+  if (!card || !usage) return null;
   const inTok = usage.input_tokens || 0;
   const outTok = usage.output_tokens || 0;
   const cacheW = usage.cache_creation_input_tokens || 0;
   const cacheR = usage.cache_read_input_tokens || 0;
+  const p = card.long && inTok + cacheW + cacheR > LONG_PROMPT_TOKENS ? card.long : card;
   return (inTok * p.in + outTok * p.out + cacheW * p.cacheWrite + cacheR * p.cacheRead) / 1_000_000;
 }
 
@@ -97,9 +129,31 @@ function getClient() {
     if (!apiKey) throw new Error('ANTHROPIC_API_KEY is not set');
     client = new Anthropic({ apiKey });
     const create = client.messages.create.bind(client.messages);
-    client.messages.create = (params, options) => create(withInterfaceLanguage(params), options);
+    client.messages.create = async (params, options) =>
+      assertNotRefused(await create(withInterfaceLanguage(params), options), params);
   }
   return client;
+}
+
+// A safety-classifier decline is an HTTP 200 with stop_reason "refusal" and no
+// tool_use block. Haiku 5.5 has no server-side fallback, so surface it as its
+// own error (lib/aiRefusal.js) instead of letting each caller misreport it as
+// an empty/garbled generation. Exported for tests.
+function assertNotRefused(response, params) {
+  if (!response || response.stop_reason !== 'refusal') return response;
+  const tool = params && params.tool_choice && params.tool_choice.name;
+  const err = new AiRefusalError({
+    category: (response.stop_details && response.stop_details.category) || null,
+    model: response.model || (params && params.model) || null,
+  });
+  logWarn('llm.claude.refusal', {
+    model: err.model,
+    tool,
+    category: err.category,
+    inputTokens: response.usage && response.usage.input_tokens,
+  });
+  markRefusal(err);
+  throw err;
 }
 
 // Punctuation style appended to every user-facing generation prompt. zh-TW
@@ -203,7 +257,7 @@ async function judgeResponse({ surface, context, output }) {
     const response = await getClient().messages.create(
       {
         model: JUDGE_MODEL,
-        max_tokens: 512,
+        max_tokens: 700,
         system,
         tools: [JUDGE_TOOL_SCHEMA],
         tool_choice: { type: 'tool', name: 'emit_judge_verdict' },
@@ -244,7 +298,9 @@ async function judgeResponse({ surface, context, output }) {
     return verdict;
   } catch (err) {
     // Fail-open: a flaky judge must never withhold a response the primary model
-    // already produced.
+    // already produced. A judge refusal is swallowed here too, so don't let it
+    // relabel a later unrelated 500 in this request as AI_REFUSED.
+    if (err instanceof AiRefusalError) clearRefusal();
     logWarn('llm.claude.reflection_judge.failed', {
       surface,
       durationMs: Date.now() - startedAt,
@@ -474,8 +530,9 @@ const REPLY_REWRITE_TOOL_SCHEMA = {
 // The rewrite prompt forbids shortening ("草稿長就改寫得長…不要刪節"), and warm is
 // firm plus a sentence, so a max-length 2000-char draft needs room for three
 // full-length zh-TW versions. 4096 was not enough: generation stopped mid
-// tool_use, the JSON never parsed, and the user got three blank cards.
-const REWRITE_MAX_TOKENS = 8192;
+// tool_use, the JSON never parsed, and the user got three blank cards. (8192
+// on Haiku 4.5; raised ~30% for Haiku 5.5's tokenizer, see MAX_TOKENS note.)
+const REWRITE_MAX_TOKENS = 10700;
 
 function rewriteTooLongError(truncated) {
   // Same code either way (the UI handles it as one recoverable case), but say
@@ -623,7 +680,7 @@ async function generateRoleplayMessages({ title, scenario, scriptBody, category,
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1500,
+    max_tokens: 2000,
     system: [
       {
         type: 'text',
@@ -722,8 +779,8 @@ async function generateIcebreaker(rawText, { userGender = null, partnerGender = 
   // near the input's own length rather than at a fixed ceiling.
   const isLongDraft = rawText.trim().length >= LONG_DRAFT_CHARS;
   const maxTokens = isLongDraft
-    ? Math.min(16000, 1024 + Math.ceil(rawText.trim().length * 2.5))
-    : 1024;
+    ? Math.min(16000, 1400 + Math.ceil(rawText.trim().length * 3.25))
+    : 1400;
 
   const startedAt = Date.now();
   const response = await getClient().messages.create({
@@ -1055,7 +1112,7 @@ async function generateWallCounselorComment({ postContent, postAuthorName, moodT
     const callStartedAt = Date.now();
     const response = await getClient().messages.create({
       model: MODEL,
-      max_tokens: 1024,
+      max_tokens: 1400,
       system,
       tools: [WALL_COUNSELOR_TOOL_SCHEMA],
       tool_choice: { type: 'tool', name: 'emit_wall_counselor_comment' },
@@ -1257,7 +1314,7 @@ async function generateReconciliationOpeners({ intensity, eventContext }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 1400,
     system: [
       {
         type: 'text',
@@ -1367,7 +1424,7 @@ async function generateAppreciationQuestions({ avoid } = {}) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 1400,
     system: [
       {
         type: 'text',
@@ -1508,7 +1565,7 @@ async function generateEmotionAcceptance({ eventSummary, recentMessages, created
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 1400,
     system: [
       {
         type: 'text',
@@ -1634,7 +1691,7 @@ async function generateCheckupSummary({ dimensions, responseA, responseB }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 1400,
     system: [
       {
         type: 'text',
@@ -1737,7 +1794,7 @@ async function parseScriptRoles({ content }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 600,
+    max_tokens: 800,
     system: [
       {
         type: 'text',
@@ -1872,7 +1929,7 @@ async function generateStoryInsights({ title, sections }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 1400,
     system: [
       {
         type: 'text',
@@ -1977,7 +2034,7 @@ async function structureStory({ rawText }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 2048,
+    max_tokens: 2700,
     system: [
       {
         type: 'text',
@@ -2108,9 +2165,10 @@ const THREAD_TRANSLATION_TOOL_SCHEMA = {
 };
 
 // Output budget for one translation batch. A single item costs roughly 200
-// output tokens (3 emotions + need + a rewrite capped at 120 chars), so 6
-// targets fit inside 4096 with a wide margin.
-const TRANSLATION_MAX_TOKENS = 4096;
+// output tokens on Haiku 4.5 (~260 on Haiku 5.5's tokenizer: 3 emotions + need
+// + a rewrite capped at 120 chars), so 6 targets fit inside 5400 with a wide
+// margin.
+const TRANSLATION_MAX_TOKENS = 5400;
 const TRANSLATION_CHUNK_SIZE = 6;
 const TRANSLATION_CONCURRENCY = 3;
 // Messages that are only context for this chunk get clipped: a wall post can be
@@ -2485,7 +2543,7 @@ async function generateTherapyNote({ eventSummary, messages }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1500,
+    max_tokens: 2000,
     system: [
       {
         type: 'text',
@@ -2644,7 +2702,7 @@ async function analyzeDraft({ draft, eventSummary, recentMessages, userGender = 
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 1400,
     system: [
       {
         type: 'text',
@@ -2822,7 +2880,7 @@ async function generateFacilitatorTurn({ thread, session, partners, companion, c
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 1400,
     system,
     tools: [FACILITATOR_TOOL_SCHEMA],
     tool_choice: { type: 'tool', name: 'emit_facilitator_turn' },
@@ -2977,7 +3035,7 @@ async function generateTherapySummary({ periodLabel, events, stats }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1800,
+    max_tokens: 2400,
     system: [
       {
         type: 'text',
@@ -3141,7 +3199,7 @@ async function generateTherapyTopics({ periodLabel, appliedDays, events, stats, 
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1500,
+    max_tokens: 2000,
     system: [
       {
         type: 'text',
@@ -3293,7 +3351,7 @@ async function generateCommunicationPatternSummary({ events, stats }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 1000,
+    max_tokens: 1300,
     system: [
       {
         type: 'text',
@@ -3440,7 +3498,7 @@ async function generateClosureAssist({ field, eventSummary, messages, therapyNot
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 512,
+    max_tokens: 700,
     system,
     tools: [CLOSURE_ASSIST_TOOL_SCHEMA],
     tool_choice: { type: 'tool', name: 'emit_closure_assist' },
@@ -3548,7 +3606,7 @@ async function generateClosureInsight({ eventSummary, therapyNote, commitments, 
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 512,
+    max_tokens: 700,
     system,
     tools: [CLOSURE_INSIGHT_TOOL_SCHEMA],
     tool_choice: { type: 'tool', name: 'emit_closure_insight' },
@@ -3695,7 +3753,7 @@ async function generateDeepDiveReflection({ step, context, companion }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 400,
+    max_tokens: 520,
     system,
     tools: [DEEP_DIVE_REFLECTION_TOOL_SCHEMA],
     tool_choice: { type: 'tool', name: 'emit_deep_dive_reflection' },
@@ -3753,7 +3811,7 @@ async function generateDeepDiveLetter({ kind, context, companion }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 900,
+    max_tokens: 1200,
     system,
     tools: [DEEP_DIVE_LETTER_TOOL_SCHEMA],
     tool_choice: { type: 'tool', name: 'emit_deep_dive_letter' },
@@ -3841,7 +3899,7 @@ async function generateGuestPartnerReply({ eventSummary, recentMessages }) {
   const startedAt = Date.now();
   const response = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 400,
+    max_tokens: 520,
     system: [{ type: 'text', text: GUEST_PARTNER_SYSTEM_PROMPT + PUNCTUATION_RULE, cache_control: { type: 'ephemeral' } }],
     tools: [GUEST_PARTNER_TOOL_SCHEMA],
     tool_choice: { type: 'tool', name: 'emit_partner_reply' },
@@ -3905,6 +3963,9 @@ module.exports = {
   // Exported for prompt-contract regression tests only.
   buildRoleplayUserContent,
   buildWallCounselorUserContent,
+  // Exported for the pricing / refusal regression tests (no API key needed).
+  estimateCostUSD,
+  assertNotRefused,
   // Exported so the max_tokens truncation paths can be tested without a live
   // API call (getClient caches a module-level client and is not injectable).
   chunkTargets,

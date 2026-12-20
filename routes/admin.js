@@ -2065,8 +2065,8 @@ const ADMIN_HTML = `<!doctype html>
       if (x === null || x === undefined) return '—';
       var n = Number(x);
       if (!isFinite(n)) return '—';
-      // Sub-cent costs are common with Haiku — show 4 dp so they don't vanish.
-      return '$' + n.toFixed(4);
+      // Haiku 5.5 calls often cost < $0.001 — show 5 dp so they don't vanish.
+      return '$' + n.toFixed(5);
     }
     var AI_KIND_LABELS = {
       icebreaker: '破冰整理',
