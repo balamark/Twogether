@@ -126,8 +126,10 @@ export default function DesireGaugeSettings({ enabled: canLoad, myNickname, part
           data-testid="desire-gauge-toggle"
           checked={me.enabled}
           onChange={(e) => void save({ enabled: e.target.checked }, e.target.checked
-            ? tr('想要指數已開啟，從今天開始累積', 'Desire gauge on; it starts filling from today')
-            : tr('想要指數已關閉，TA 不會再看到它', 'Desire gauge off; your partner no longer sees it'))}
+            ? (me.started_on
+              ? tr('想要指數已重新開啟，先前的歷史水位已恢復顯示', 'Desire gauge on; your previous history is visible again')
+              : tr('想要指數已開啟，從今天開始累積', 'Desire gauge on; it starts filling from today'))
+            : tr('想要指數已隱藏，歷史資料仍會保留，隨時可再次開啟', 'Desire gauge hidden; your history is kept and returns whenever you turn it back on'))}
           className="w-5 h-5 mt-1 accent-sky-600"
         />
       </label>
@@ -187,7 +189,7 @@ export default function DesireGaugeSettings({ enabled: canLoad, myNickname, part
             <span>{tr('天想要一次', 'days')}</span>
           </div>
           <p className="text-xs text-gray-500 mt-1">
-            {tr(`第 ${serverCadence} 天會滿 100%，每天大約漲 ${Math.round(100 / serverCadence)}%。`, `Reaches 100% on day ${serverCadence}, about ${Math.round(100 / serverCadence)}% a day.`)}
+            {tr(`第 ${serverCadence} 天會滿 100%，每天大約漲 ${Math.round(100 / serverCadence)}%。調整頻率會保留過去的歷史頻率，並計入每月平均趨勢。`, `Reaches 100% on day ${serverCadence}, about ${Math.round(100 / serverCadence)}% a day. Past days keep their original cadence and feed the monthly trend.`)}
           </p>
         </div>
 

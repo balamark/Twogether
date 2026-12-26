@@ -19,7 +19,6 @@ const router = express.Router();
 router.use(authenticateToken);
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
-const HISTORY_DAYS = 400;
 
 function isValidYmd(s) {
   if (typeof s !== 'string' || !YMD.test(s)) return false;
@@ -52,13 +51,57 @@ async function loadResets(userId, { withNotes }) {
   const r = await db.query(
     `SELECT id, reset_date, note, created_at
        FROM desire_gauge_resets
-      WHERE user_id = $1 AND reset_date >= CURRENT_DATE - $2::int
+      WHERE user_id = $1
       ORDER BY reset_date DESC, created_at DESC`,
-    [userId, HISTORY_DAYS]
+    [userId]
   );
   return r.rows.map((row) => (withNotes
     ? { id: row.id, reset_date: gauge.toYmd(row.reset_date), note: row.note || null }
     : { reset_date: gauge.toYmd(row.reset_date) }));
+}
+
+async function loadCadenceHistory(userId, fallbackRow) {
+  const r = await db.query(
+    `SELECT effective_from, cadence_days
+       FROM desire_gauge_cadence_history
+      WHERE user_id = $1
+      ORDER BY effective_from ASC`,
+    [userId]
+  );
+  if (r.rows.length > 0) {
+    return r.rows.map((row) => ({
+      effective_from: gauge.toYmd(row.effective_from),
+      cadence_days: Number(row.cadence_days),
+    }));
+  }
+  const started = gauge.toYmd(fallbackRow?.started_on);
+  if (started) {
+    return [{
+      effective_from: started,
+      cadence_days: Number(fallbackRow?.cadence_days || gauge.DEFAULT_CADENCE),
+    }];
+  }
+  return [];
+}
+
+async function recordCadenceHistory(userId, effectiveFrom, cadenceDays, { overwrite = true } = {}) {
+  if (!effectiveFrom) return;
+  if (overwrite) {
+    await db.query(
+      `INSERT INTO desire_gauge_cadence_history (user_id, effective_from, cadence_days)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, effective_from)
+       DO UPDATE SET cadence_days = EXCLUDED.cadence_days, updated_at = NOW()`,
+      [userId, effectiveFrom, cadenceDays]
+    );
+  } else {
+    await db.query(
+      `INSERT INTO desire_gauge_cadence_history (user_id, effective_from, cadence_days)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, effective_from) DO NOTHING`,
+      [userId, effectiveFrom, cadenceDays]
+    );
+  }
 }
 
 async function userTz(userId, couple) {
@@ -78,7 +121,7 @@ async function requireAvailable(req, res) {
   return couple;
 }
 
-// GET /api/desire-gauge — my settings + resets, and my partner's gauge if on.
+// GET /api/desire-gauge — my settings + resets + cadence history, and my partner's gauge if on.
 router.get('/', async (req, res) => {
   const userId = req.user.id;
   try {
@@ -92,19 +135,22 @@ router.get('/', async (req, res) => {
       loadGaugeRow(userId),
       loadResets(userId, { withNotes: true }),
     ]);
+    const myCadenceHistory = await loadCadenceHistory(userId, myRow);
 
     let partner = null;
     if (partnerId) {
       const partnerRow = await loadGaugeRow(partnerId);
       if (partnerRow?.enabled) {
-        const [resets, nick] = await Promise.all([
+        const [resets, cadenceHistory, nick] = await Promise.all([
           loadResets(partnerId, { withNotes: false }),
+          loadCadenceHistory(partnerId, partnerRow),
           db.query(`SELECT nickname FROM users WHERE id = $1`, [partnerId]),
         ]);
         partner = {
           ...shapeSettings(partnerRow, { includeMessage: false }),
           nickname: nick.rows[0]?.nickname || null,
           resets,
+          cadence_history: cadenceHistory,
         };
       }
     }
@@ -113,7 +159,11 @@ router.get('/', async (req, res) => {
       success: true,
       available: true,
       paired: Boolean(partnerId),
-      me: { ...shapeSettings(myRow, { includeMessage: true }), resets: myResets },
+      me: {
+        ...shapeSettings(myRow, { includeMessage: true }),
+        resets: myResets,
+        cadence_history: myCadenceHistory,
+      },
       partner,
     });
   } catch (err) {
@@ -171,13 +221,16 @@ router.put('/', express.json(), async (req, res) => {
 
     const before = await loadGaugeRow(userId);
     const turningOn = fields.enabled === true && !(before?.enabled);
+    const needToday = !before || (fields.cadence_days !== undefined && fields.cadence_days !== before.cadence_days);
+    const today = needToday ? gauge.ymdInTz(new Date(), await userTz(userId, couple)) : null;
 
     const cols = Object.keys(fields);
     const values = cols.map((c) => fields[c]);
-    if (turningOn) {
-      // A fresh start: 0% today, and the next fill is a new one to notify.
+    if (!before) {
+      // First time creating this user's gauge: pin started_on permanently so
+      // turning the display off and back on later restores all past history.
       cols.push('started_on', 'last_notified_release');
-      values.push(gauge.ymdInTz(new Date(), await userTz(userId, couple)), null);
+      values.push(today, null);
     }
 
     let row;
@@ -189,16 +242,28 @@ router.put('/', express.json(), async (req, res) => {
         [userId, ...values]
       );
       row = r.rows[0];
-    } else if (cols.length) {
-      const sets = cols.map((c, i) => `${c} = $${i + 2}`);
-      const r = await db.query(
-        `UPDATE desire_gauges SET ${sets.join(', ')}, updated_at = NOW() WHERE user_id = $1 RETURNING *`,
-        [userId, ...values]
-      );
-      row = r.rows[0];
+      await recordCadenceHistory(userId, gauge.toYmd(row.started_on) || today, row.cadence_days, { overwrite: true });
     } else {
-      row = before;
+      if (cols.length) {
+        const sets = cols.map((c, i) => `${c} = $${i + 2}`);
+        const r = await db.query(
+          `UPDATE desire_gauges SET ${sets.join(', ')}, updated_at = NOW() WHERE user_id = $1 RETURNING *`,
+          [userId, ...values]
+        );
+        row = r.rows[0];
+      } else {
+        row = before;
+      }
+      // Ensure the initial baseline exists before recording a new cadence change.
+      if (before.started_on) {
+        await recordCadenceHistory(userId, gauge.toYmd(before.started_on), before.cadence_days, { overwrite: false });
+      }
+      if (fields.cadence_days !== undefined && fields.cadence_days !== before.cadence_days) {
+        await recordCadenceHistory(userId, today, row.cadence_days, { overwrite: true });
+      }
     }
+
+    const cadenceHistory = await loadCadenceHistory(userId, row);
 
     logInfo('desire_gauge.settings_saved', {
       userId,
@@ -210,7 +275,10 @@ router.put('/', express.json(), async (req, res) => {
       customName: Boolean(row.display_name),
       customMessage: Boolean(row.notify_message),
     });
-    res.json({ success: true, me: shapeSettings(row, { includeMessage: true }) });
+    res.json({
+      success: true,
+      me: { ...shapeSettings(row, { includeMessage: true }), cadence_history: cadenceHistory },
+    });
   } catch (err) {
     logError('desire_gauge.save_failed', { err: err.message, userId });
     fail(res, 500, 'DESIRE_GAUGE_SAVE_FAILED', '想要指數設定沒有存成功，請稍後再試一次；剛才的修改還沒生效。');

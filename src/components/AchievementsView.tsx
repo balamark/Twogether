@@ -406,7 +406,13 @@ interface CalendarHeatmapProps {
   /** 親密節奏: days within ±5 of the predicted ovulation → offset + shade level. */
   rhythmDates?: Map<string, RhythmDay>;
   /** 想要指數: the water level per day, drawn rising from the cell's bottom. */
-  gauge?: { days: Map<string, GaugeDay>; palette: GaugePalette; name: string };
+  gauge?: {
+    days: Map<string, GaugeDay>;
+    palette: GaugePalette;
+    name: string;
+    /** Private manual-reset reasons (date -> note), passed only when viewing own gauge. */
+    resetNotes?: Map<string, string>;
+  };
 }
 
 export function CalendarHeatmap({ data, year, month, title, showMonthLabels = true, onNavigate, onDaySelect, selectedDay, periodDates, predictedPeriodDates, fertileDates, rhythmDates, gauge }: CalendarHeatmapProps) {
@@ -552,7 +558,11 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
           const gaugeDay = gauge?.days.get(day.dateStr!);
           const gaugeFill = gaugeDay && gaugeDay.level > 0 ? gaugeDay : null;
           const gaugeFull = !!gaugeFill && gaugeFill.level >= 1 && !gaugeFill.predicted;
-          const gaugeText = gaugeDay && gauge && (gaugeFill || gaugeDay.reset === 'manual') ? gaugeDaySentence(gauge.name, gaugeDay) : '';
+          const isManualReset = Boolean(gaugeDay && (gaugeDay.manualReset || gaugeDay.reset === 'manual'));
+          const manualResetNote = isManualReset ? gauge?.resetNotes?.get(day.dateStr!) : undefined;
+          const gaugeText = gaugeDay && gauge && (gaugeFill || isManualReset)
+            ? gaugeDaySentence(gauge.name, gaugeDay)
+            : '';
           const gaugeStyle: CSSProperties | undefined = gaugeFill && gauge
             ? gaugeFill.predicted
               ? { borderColor: gauge.palette.l3, borderStyle: 'dashed' }
@@ -567,7 +577,7 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
               data-date={day.dateStr}
               data-rhythm-level={rhythm?.level}
               data-gauge-level={gaugeFill ? Math.round(gaugeFill.level * 100) : undefined}
-              data-gauge-state={gaugeFill ? (gaugeFill.predicted ? 'predicted' : gaugeFull ? 'full' : 'filling') : gaugeDay?.reset === 'manual' ? 'manual-reset' : undefined}
+              data-gauge-state={gaugeFill ? (gaugeFill.predicted ? 'predicted' : gaugeFull ? 'full' : 'filling') : isManualReset ? 'manual-reset' : undefined}
               style={gaugeStyle}
               aria-label={[
                 day.date.toLocaleDateString(dateLocale(), { month: 'long', day: 'numeric' }),
@@ -576,6 +586,7 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
                 isFertile ? tr('適合備孕', 'Fertile window') : '',
                 rhythmText,
                 gaugeText,
+                manualResetNote ? tr(`手動歸零原因：${manualResetNote}`, `Reset reason: ${manualResetNote}`) : '',
               ].filter(Boolean).join('，')}
               className={`
                 aspect-square rounded-sm border transition-all duration-200 hover:scale-110 hover:z-10 relative group cursor-pointer
@@ -621,16 +632,28 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
                   )}
                 </>
               )}
-              {gaugeDay?.reset === 'manual' && gauge && (
-                <span
-                  data-testid="gauge-manual-reset"
-                  className="absolute bottom-1 left-0.5 text-[10px] font-bold leading-none"
-                  style={{ color: gauge.palette.text }}
-                  title={tr('手動歸零', 'Reset to 0')}
-                  aria-hidden="true"
-                >
-                  ↺
-                </span>
+              {isManualReset && gauge && (
+                manualResetNote ? (
+                  <span
+                    data-testid="gauge-manual-reset-note"
+                    className="absolute inset-x-0.5 bottom-0.5 truncate rounded px-0.5 text-center text-[8px] sm:text-[10px] font-medium leading-tight pointer-events-none z-[1]"
+                    style={{ background: gauge.palette.soft, color: gauge.palette.text }}
+                    title={tr(`手動歸零：${manualResetNote}（僅自己可見）`, `Reset: ${manualResetNote} (only you)`)}
+                    aria-hidden="true"
+                  >
+                    <span data-testid="gauge-manual-reset">↺</span> {manualResetNote}
+                  </span>
+                ) : (
+                  <span
+                    data-testid="gauge-manual-reset"
+                    className="absolute bottom-1 left-0.5 text-[10px] font-bold leading-none"
+                    style={{ color: gauge.palette.text }}
+                    title={tr('手動歸零', 'Reset to 0')}
+                    aria-hidden="true"
+                  >
+                    ↺
+                  </span>
+                )
               )}
               <div className="absolute inset-0 flex items-center justify-center">
                 <span className={`text-xs ${isToday || gaugeFull ? 'font-bold' : 'font-medium'} ${day.count >= 3 || gaugeFull ? 'text-white' : isToday ? 'text-petal-ink' : 'text-gray-600'}`}>
@@ -672,6 +695,7 @@ export function CalendarHeatmap({ data, year, month, title, showMonthLabels = tr
                 {isFertile && <><br />{tr('🟢 適合備孕', '🟢 Fertile window')}</>}
                 {rhythm && <><br />{rhythmText}</>}
                 {gaugeText && <><br />💧 {gaugeText}</>}
+                {manualResetNote && <><br />↺ {tr(`原因：${manualResetNote}（僅自己可見）`, `Reason: ${manualResetNote} (only you)`)}</>}
               </div>
             </button>
           );
