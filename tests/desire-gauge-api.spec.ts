@@ -202,6 +202,63 @@ test('the cron tells the partner once per fill, and only with the cron credentia
   expect(await inbox()).toHaveLength(1);
 });
 
+test('toggling off and on preserves started_on, old resets, and cadence history', async () => {
+  const today = todayTaipei();
+  // Simulate an older gauge with a 500-day-old manual reset and an earlier cadence.
+  await withDb(async (db) => {
+    const uid = (await db.query(`SELECT id FROM users WHERE email = $1`, [A.email])).rows[0].id;
+    await db.query(`UPDATE desire_gauges SET started_on = '2025-01-10', cadence_days = 3 WHERE user_id = $1`, [uid]);
+    await db.query(`DELETE FROM desire_gauge_cadence_history WHERE user_id = $1`, [uid]);
+    await db.query(
+      `INSERT INTO desire_gauge_cadence_history (user_id, effective_from, cadence_days)
+       VALUES ($1, '2025-01-10', 3)`,
+      [uid]
+    );
+    await db.query(
+      `INSERT INTO desire_gauge_resets (user_id, reset_date, note)
+       VALUES ($1, '2025-02-01', '去年的私密原因')`,
+      [uid]
+    );
+  });
+
+  // Change cadence today (3 -> 5): should preserve 2025-01-10=3 and record today=5.
+  const upd = await a.put(`${API}/desire-gauge`, { data: { cadence_days: 5 } });
+  expect(upd.status(), await upd.text()).toBe(200);
+  const updMe = (await upd.json()).me;
+  expect(updMe.started_on).toBe('2025-01-10');
+  expect(updMe.cadence_history).toEqual([
+    { effective_from: '2025-01-10', cadence_days: 3 },
+    { effective_from: today, cadence_days: 5 },
+  ]);
+
+  // Turn OFF: partner stops seeing it, but DB history is preserved.
+  expect((await a.put(`${API}/desire-gauge`, { data: { enabled: false } })).status()).toBe(200);
+  expect((await (await b.get(`${API}/desire-gauge`)).json()).partner).toBeNull();
+
+  // Turn BACK ON: started_on is NOT overwritten to today, and >400d reset + cadence_history return intact.
+  const reOn = await a.put(`${API}/desire-gauge`, { data: { enabled: true } });
+  expect(reOn.status(), await reOn.text()).toBe(200);
+  expect((await reOn.json()).me.started_on).toBe('2025-01-10');
+
+  const aState = (await (await a.get(`${API}/desire-gauge`)).json()).me;
+  expect(aState.started_on).toBe('2025-01-10');
+  expect(aState.resets.some((r: { reset_date: string; note: string | null }) => r.reset_date === '2025-02-01' && r.note === '去年的私密原因')).toBe(true);
+  expect(aState.cadence_history).toEqual([
+    { effective_from: '2025-01-10', cadence_days: 3 },
+    { effective_from: today, cadence_days: 5 },
+  ]);
+
+  // Partner sees cadence_history and reset date, never the private note.
+  const bPartner = (await (await b.get(`${API}/desire-gauge`)).json()).partner;
+  expect(bPartner.started_on).toBe('2025-01-10');
+  expect(bPartner.cadence_history).toEqual([
+    { effective_from: '2025-01-10', cadence_days: 3 },
+    { effective_from: today, cadence_days: 5 },
+  ]);
+  expect(bPartner.resets.some((r: { reset_date: string }) => r.reset_date === '2025-02-01')).toBe(true);
+  expect(JSON.stringify(bPartner)).not.toContain('去年的私密原因');
+});
+
 test('switching the couple off hides it again', async () => {
   const off = await admin.post(`${API}/admin/desire-gauge`, { data: { email: A.email, enabled: false } });
   expect(off.status()).toBe(200);

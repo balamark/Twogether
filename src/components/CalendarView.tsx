@@ -11,7 +11,7 @@ import { apiService, newRecordClientId } from '../services/api';
 import { loadRecordDraft, saveRecordDraft, clearRecordDraft, draftHasContent } from '../utils/recordDraft';
 import { useAsyncAction } from '../hooks/useAsyncAction';
 import { Button } from './ui/Button';
-import DesireGaugeCard, { DesireGaugeDaySection } from './DesireGaugeCard';
+import DesireGaugeCard, { DesireGaugeCadenceHistory, DesireGaugeDaySection } from './DesireGaugeCard';
 import { useDesireGauge } from '../hooks/useDesireGauge';
 import { gaugeDays as computeGaugeDays, gaugeInputFor, gaugeNameOf, paletteOf, type GaugeOwner } from '../utils/desireGauge';
 import MomentResponseBar from './MomentResponseBar';
@@ -633,10 +633,25 @@ const CalendarView = ({
     const input = gaugeInputFor(gaugeState, shownGaugeOwner, recordDateSet);
     const settings = shownGaugeOwner === 'me' ? gaugeState.me : gaugeState.partner;
     if (!input || !settings) return undefined;
+    let resetNotes: Map<string, string> | undefined;
+    if (shownGaugeOwner === 'me' && gaugeState.me) {
+      const byDate = new Map<string, string[]>();
+      for (const r of gaugeState.me.resets) {
+        const note = (r.note || '').trim();
+        if (!note) continue;
+        const list = byDate.get(r.reset_date) || [];
+        if (!list.includes(note)) list.push(note);
+        byDate.set(r.reset_date, list);
+      }
+      if (byDate.size > 0) {
+        resetNotes = new Map([...byDate.entries()].map(([d, list]) => [d, list.join('、')]));
+      }
+    }
     return {
       days: computeGaugeDays(input, gaugeRange.from, gaugeRange.to, gaugeToday),
       palette: paletteOf(settings.color),
       name: gaugeNameOf(settings),
+      resetNotes,
     };
   }, [shownGaugeOwner, gaugeState, recordDateSet, gaugeRange, gaugeToday]);
   const gaugeDayFor = (owner: GaugeOwner, day: string) => {
@@ -1184,6 +1199,17 @@ const CalendarView = ({
         </div>
         )}
       </div>
+
+      {/* Desire gauge monthly cadence history */}
+      {gaugeState?.available && shownGaugeOwner && (
+        <DesireGaugeCadenceHistory
+          state={gaugeState}
+          owner={gaugeOwner}
+          recordDates={recordDateSet}
+          today={gaugeToday}
+          partnerNickname={partnerNickname}
+        />
+      )}
 
       {/* Intimacy stats — follow the month the calendar is showing */}
       <IntimacyStatsCards

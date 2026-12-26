@@ -79,12 +79,18 @@ export function gaugeNameOf(settings: { display_name?: string | null } | null | 
 }
 
 // ── API shapes (routes/desire-gauge.js) ──────────────────────────────────────
+export interface CadenceHistoryEntry {
+  effective_from: string;
+  cadence_days: number;
+}
+
 export interface GaugeSettings {
   enabled: boolean;
   cadence_days: number;
   display_name: string | null;
   color: GaugeColor;
   started_on: string | null;
+  cadence_history?: CadenceHistoryEntry[];
 }
 
 export interface MyGauge extends GaugeSettings {
@@ -115,6 +121,10 @@ export interface GaugeDay {
   predicted: boolean;
   /** This day starts a new fill: a record, a manual reset, or the first day. */
   reset: 'record' | 'manual' | 'start' | null;
+  /** True when the person logged a manual reset on this day (even if a record also exists). */
+  manualReset: boolean;
+  /** The cadence_days active on this day (preserved from cadence_history). */
+  cadence: number;
 }
 
 export type GaugeOwner = 'partner' | 'me';
@@ -126,6 +136,8 @@ export interface GaugeInput {
   recordDates: Iterable<string>;
   /** This person's manual reset days. */
   resetDates: Iterable<string>;
+  /** Chronological history of cadence_days changes (effective_from ASC). */
+  cadenceHistory?: CadenceHistoryEntry[];
 }
 
 /** The math input for one person's gauge, or null when it's off. */
@@ -137,7 +149,34 @@ export function gaugeInputFor(state: DesireGaugeState | undefined, owner: GaugeO
     startedOn: g.started_on,
     recordDates,
     resetDates: g.resets.map((r) => r.reset_date),
+    cadenceHistory: g.cadence_history,
   };
+}
+
+function normalizedCadenceHistory(input: GaugeInput): CadenceHistoryEntry[] {
+  const raw = input.cadenceHistory;
+  if (!raw || raw.length === 0) return [];
+  const byDate = new Map<string, number>();
+  for (const entry of raw) {
+    if (entry?.effective_from && Number.isFinite(entry.cadence_days)) {
+      byDate.set(entry.effective_from, Math.max(1, Math.round(entry.cadence_days)));
+    }
+  }
+  return [...byDate.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([effective_from, cadence_days]) => ({ effective_from, cadence_days }));
+}
+
+/** The cadence_days in effect on `day` (preserving historical changes). */
+export function cadenceOn(input: GaugeInput, day: string): number {
+  const history = normalizedCadenceHistory(input);
+  if (history.length === 0) return Math.max(1, input.cadence);
+  let active = history[0].cadence_days;
+  for (const entry of history) {
+    if (entry.effective_from <= day) active = entry.cadence_days;
+    else break;
+  }
+  return Math.max(1, active);
 }
 
 function releaseEvents(input: GaugeInput): Map<string, GaugeDay['reset']> {
@@ -165,39 +204,62 @@ export function releaseOn(input: GaugeInput, day: string): string | null {
 
 /**
  * The gauge for every day in [from, to]. Days before it started are absent.
- * Future days are projected from today's release day and stop at the first
- * predicted full day — after that we don't know.
+ * Once full, the gauge stays at 100% (with `over` incrementing) until an
+ * intimate record or manual reset brings it back to 0%, then climbs again.
+ * Future days continue projecting from today's release day across the full
+ * requested range (staying at 100% once full).
  */
 export function gaugeDays(input: GaugeInput, from: string, to: string, today: string): Map<string, GaugeDay> {
   const out = new Map<string, GaugeDay>();
   if (!input.startedOn) return out;
   const events = releaseEvents(input);
+  const resetDateSet = new Set(input.resetDates);
   const sorted = [...events.keys()].filter((d) => !input.startedOn || d >= input.startedOn).sort();
   const todayRelease = releaseOn(input, today);
+  const history = normalizedCadenceHistory(input);
+
+  const cadenceFor = (d: string): number => {
+    if (history.length === 0) return Math.max(1, input.cadence);
+    let active = history[0].cadence_days;
+    for (const entry of history) {
+      if (entry.effective_from <= d) active = entry.cadence_days;
+      else break;
+    }
+    return Math.max(1, active);
+  };
 
   let day = from;
   let release: string | null = null;
   let idx = 0;
   // Release in force at `from`.
   while (idx < sorted.length && sorted[idx] <= from) release = sorted[idx++];
-  let projectedFull = false;
 
   for (let guard = 0; day <= to && guard < 800; guard += 1) {
     if (day > today) {
-      if (!todayRelease || projectedFull) break;
-      const since = daysBetween(todayRelease, day);
-      const level = levelFor(since, input.cadence);
-      out.set(day, { level, over: 0, predicted: true, reset: null });
-      if (level >= 1) projectedFull = true;
+      if (todayRelease) {
+        const cadence = cadenceFor(day);
+        const since = daysBetween(todayRelease, day);
+        out.set(day, {
+          level: levelFor(since, cadence),
+          over: Math.max(0, since - cadence),
+          predicted: true,
+          reset: null,
+          manualReset: false,
+          cadence,
+        });
+      }
     } else {
       while (idx < sorted.length && sorted[idx] <= day) release = sorted[idx++];
       if (release) {
+        const cadence = cadenceFor(day);
         const since = daysBetween(release, day);
         out.set(day, {
-          level: levelFor(since, input.cadence),
-          over: Math.max(0, since - input.cadence),
+          level: levelFor(since, cadence),
+          over: Math.max(0, since - cadence),
           predicted: false,
           reset: since === 0 ? (events.get(day) ?? null) : null,
+          manualReset: resetDateSet.has(day),
+          cadence,
         });
       }
     }
@@ -220,14 +282,108 @@ export interface GaugeNow {
 export function gaugeNow(input: GaugeInput, today: string): GaugeNow | null {
   const release = releaseOn(input, today);
   if (!release) return null;
+  const cadence = cadenceOn(input, today);
   const since = daysBetween(release, today);
   return {
-    level: levelFor(since, input.cadence),
+    level: levelFor(since, cadence),
     since,
-    over: Math.max(0, since - input.cadence),
-    fullOn: addDays(release, input.cadence),
+    over: Math.max(0, since - cadence),
+    fullOn: addDays(release, cadence),
     release,
   };
+}
+
+export interface MonthlyCadencePoint {
+  /** 'YYYY-MM' */
+  month: string;
+  year: number;
+  /** 1-12 */
+  monthIndex: number;
+  /** Day-weighted average cadence_days active during this month (1 decimal). */
+  avgCadence: number;
+  minCadence: number;
+  maxCadence: number;
+  /** Active days counted in this month (partial for start/current months). */
+  activeDays: number;
+  /** Change vs previous month's avgCadence (null for the first month). */
+  deltaFromPrev: number | null;
+}
+
+/**
+ * Day-weighted average cadence_days per calendar month from `startedOn`
+ * through `today`. Reflects how the person's target frequency evolved over
+ * time (e.g. 3.0 days -> 4.0 days -> 5.0 days).
+ */
+export function monthlyCadenceAverages(input: GaugeInput, today: string): MonthlyCadencePoint[] {
+  if (!input.startedOn || input.startedOn > today) return [];
+  const history = normalizedCadenceHistory(input);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const cadenceFor = (d: string): number => {
+    if (history.length === 0) return Math.max(1, input.cadence);
+    let active = history[0].cadence_days;
+    for (const entry of history) {
+      if (entry.effective_from <= d) active = entry.cadence_days;
+      else break;
+    }
+    return Math.max(1, active);
+  };
+
+  let year = Number(input.startedOn.slice(0, 4));
+  let month = Number(input.startedOn.slice(5, 7));
+  const endYear = Number(today.slice(0, 4));
+  const endMonth = Number(today.slice(5, 7));
+  const out: MonthlyCadencePoint[] = [];
+
+  for (let guard = 0; (year < endYear || (year === endYear && month <= endMonth)) && guard < 240; guard += 1) {
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const monthStart = `${year}-${pad(month)}-01`;
+    const monthEnd = `${year}-${pad(month)}-${pad(daysInMonth)}`;
+    const rangeStart = monthStart < input.startedOn ? input.startedOn : monthStart;
+    const rangeEnd = monthEnd > today ? today : monthEnd;
+
+    if (rangeStart <= rangeEnd) {
+      let cur = rangeStart;
+      let weightedSum = 0;
+      let totalDays = 0;
+      let minC = Infinity;
+      let maxC = 0;
+
+      while (cur <= rangeEnd) {
+        const c = cadenceFor(cur);
+        const nextChange = history.find((h) => h.effective_from > cur && h.effective_from <= rangeEnd);
+        const segEnd = nextChange ? addDays(nextChange.effective_from, -1) : rangeEnd;
+        const segDays = daysBetween(cur, segEnd) + 1;
+        weightedSum += segDays * c;
+        totalDays += segDays;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        cur = addDays(segEnd, 1);
+      }
+
+      if (totalDays > 0) {
+        const avgCadence = Math.round((weightedSum / totalDays) * 10) / 10;
+        const prev = out[out.length - 1];
+        out.push({
+          month: `${year}-${pad(month)}`,
+          year,
+          monthIndex: month,
+          avgCadence,
+          minCadence: minC,
+          maxCadence: maxC,
+          activeDays: totalDays,
+          deltaFromPrev: prev ? Math.round((avgCadence - prev.avgCadence) * 10) / 10 : null,
+        });
+      }
+    }
+
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+
+  return out;
 }
 
 /** "67%" */
@@ -237,7 +393,7 @@ export function pctLabel(level: number): string {
 
 /** The short in-cell tag for a full day: 滿💧 / 滿+2 / 預計滿. */
 export function fullTag(day: GaugeDay): string {
-  if (day.predicted) return tr('預計滿', 'Full');
+  if (day.predicted) return day.over > 0 ? tr(`滿+${day.over}`, `Full+${day.over}`) : tr('預計滿', 'Full');
   if (day.over > 0) return tr(`滿+${day.over}`, `Full+${day.over}`);
   return tr('滿💧', 'Full💧');
 }
@@ -248,7 +404,11 @@ export function gaugeDaySentence(name: string, day: GaugeDay): string {
   if (day.reset === 'manual') return tr(`${name}：這天手動歸零`, `${name}: reset to 0 this day`);
   if (day.reset === 'start') return tr(`${name}：從這天開始累積`, `${name}: started filling this day`);
   if (day.level >= 1) {
-    if (day.predicted) return tr(`${name}：預計這天滿 100%`, `${name}: expected to reach 100% this day`);
+    if (day.predicted) {
+      return day.over > 0
+        ? tr(`${name}：若未歸零，預計已滿 ${day.over} 天`, `${name}: expected to stay full (+${day.over}d) unless reset`)
+        : tr(`${name}：預計這天滿 100%`, `${name}: expected to reach 100% this day`);
+    }
     if (day.over > 0) return tr(`${name}：已經滿了 ${day.over} 天`, `${name}: full for ${day.over} ${day.over === 1 ? 'day' : 'days'}`);
     return tr(`${name}：滿 100% 了`, `${name}: at 100%`);
   }

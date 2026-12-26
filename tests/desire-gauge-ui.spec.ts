@@ -94,13 +94,46 @@ test('the partner sees the water level on the calendar', async ({ page }) => {
   const today = page.locator(`[data-date="${ymdTaipei(0)}"]`).first();
   await expect(today).toHaveAttribute('data-gauge-level', '67');
   await expect(page.locator(`[data-date="${ymdTaipei(1)}"]`).first()).toHaveAttribute('data-gauge-state', 'predicted');
+  // Continues staying full past the first full day instead of stopping.
+  await expect(page.locator(`[data-date="${ymdTaipei(2)}"]`).first()).toHaveAttribute('data-gauge-level', '100');
+  await expect(page.locator(`[data-date="${ymdTaipei(2)}"]`).first()).toHaveAttribute('data-gauge-state', 'predicted');
   await expect(page.getByTestId('gauge-legend')).toBeVisible();
+  await expect(page.getByTestId('desire-gauge-cadence-history')).toBeVisible();
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'gauge-calendar-partner.png'), fullPage: true });
 
   // The day card spells it out in words.
   await today.click();
   await expect(page.getByTestId('day-desire-gauge')).toContainText('67%');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'gauge-daycard.png') });
+});
+
+test('manual reset reason shows on owner calendar cell but stays hidden from partner', async ({ page }) => {
+  const resetDay = ymdTaipei(-1);
+  const ctxA = await request.newContext({ extraHTTPHeaders: { Authorization: `Bearer ${sessions.a.token}` } });
+  const created = await ctxA.post(`${API}/desire-gauge/resets`, {
+    data: { reset_date: resetDay, note: '運動完自己來' },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const resetId = (await created.json()).reset.id;
+
+  // Owner sees the reset reason directly on the calendar cell.
+  await signIn(page, sessions.a, 'record');
+  await page.goto('/');
+  const ownerCell = page.locator(`[data-date="${resetDay}"]`).first();
+  await expect(ownerCell).toHaveAttribute('data-gauge-state', 'manual-reset', { timeout: 20000 });
+  await expect(ownerCell.getByTestId('gauge-manual-reset-note')).toContainText('運動完自己來');
+
+  // Partner sees the reset marker, never the private reason.
+  await signIn(page, sessions.b, 'record');
+  await page.goto('/');
+  const partnerCell = page.locator(`[data-date="${resetDay}"]`).first();
+  await expect(partnerCell).toHaveAttribute('data-gauge-state', 'manual-reset', { timeout: 20000 });
+  await expect(partnerCell.getByTestId('gauge-manual-reset')).toBeVisible();
+  await expect(partnerCell.getByTestId('gauge-manual-reset-note')).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('運動完自己來');
+
+  await ctxA.delete(`${API}/desire-gauge/resets/${resetId}`);
+  await ctxA.dispose();
 });
 
 test('the owner finds it in the regrouped settings and can recolor it', async ({ page }) => {

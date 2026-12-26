@@ -9,6 +9,7 @@ import {
   gaugeInputFor,
   gaugeNameOf,
   gaugeNow,
+  monthlyCadenceAverages,
   pctLabel,
   paletteOf,
   type DesireGaugeState,
@@ -219,6 +220,7 @@ export default function DesireGaugeCard({
             <input
               type="date"
               value={resetDate}
+              min={me.started_on ?? undefined}
               max={today}
               onChange={(e) => setResetDate(e.target.value)}
               className="mt-1 block w-full rounded-md border border-petal-rule px-2 py-1.5 text-sm"
@@ -319,3 +321,154 @@ export function DesireGaugeDaySection({ date, state, partnerNickname, myDay, par
     </section>
   );
 }
+
+// ── Monthly cadence history card ──────────────────────────────────────────────
+interface DesireGaugeCadenceHistoryProps {
+  state: DesireGaugeState;
+  owner: GaugeOwner;
+  recordDates: Set<string>;
+  today: string;
+  partnerNickname: string;
+}
+
+export function DesireGaugeCadenceHistory({
+  state, owner, recordDates, today, partnerNickname,
+}: DesireGaugeCadenceHistoryProps) {
+  if (!state.available || !state.me) return null;
+  const me = state.me;
+  const partner = state.partner?.enabled ? state.partner : null;
+  if (!me.enabled && !partner) return null;
+
+  const effectiveOwner: GaugeOwner = owner === 'partner' && partner ? 'partner' : me.enabled ? 'me' : 'partner';
+  const gauge = effectiveOwner === 'me' ? me : partner!;
+  const input = gaugeInputFor(state, effectiveOwner, recordDates);
+  if (!input) return null;
+
+  const months = monthlyCadenceAverages(input, today);
+  if (months.length === 0) return null;
+
+  const palette = paletteOf(gauge.color);
+  const name = gaugeNameOf(gauge);
+  const ownerLabel = effectiveOwner === 'me'
+    ? tr(`我的${name}`, `My ${name}`)
+    : tr(`${partner?.nickname || partnerNickname || '另一半'}的${name}`, `${partner?.nickname || partnerNickname || 'Partner'}'s ${name}`);
+
+  const visible = months.slice(-12);
+  const spansYears = new Set(visible.map((m) => m.year)).size > 1;
+  const maxAvg = Math.max(1, ...visible.map((m) => m.avgCadence));
+  const first = months[0];
+  const latest = months[months.length - 1];
+  const overallDelta = months.length >= 2 ? Math.round((latest.avgCadence - first.avgCadence) * 10) / 10 : null;
+  const changes = (gauge.cadence_history || []).slice().sort((a, b) => a.effective_from.localeCompare(b.effective_from));
+
+  const formatAvg = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+  const formatMonth = (year: number, monthIndex: number) =>
+    spansYears
+      ? tr(`${String(year).slice(2)}/${monthIndex}月`, `${String(year).slice(2)}/${String(monthIndex).padStart(2, '0')}`)
+      : tr(`${monthIndex}月`, new Date(year, monthIndex - 1, 1).toLocaleDateString('en-US', { month: 'short' }));
+
+  return (
+    <div
+      className="bg-white rounded-md border border-petal-rule p-5 sm:p-6 space-y-4"
+      data-testid="desire-gauge-cadence-history"
+      data-owner={effectiveOwner}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="font-body text-[11px] font-medium uppercase tracking-[0.14em] text-petal-muted">
+            {tr('頻率歷史趨勢', 'Cadence history')}
+          </div>
+          <h4 className="font-body text-sm font-semibold mt-0.5" style={{ color: palette.text }}>
+            💧 {tr(`${ownerLabel}・每月平均頻率`, `${ownerLabel} · Monthly average cadence`)}
+          </h4>
+        </div>
+        {overallDelta !== null ? (
+          <span
+            data-testid="cadence-overall-delta"
+            className="inline-flex items-center rounded-full px-2.5 py-1 font-body text-xs font-medium"
+            style={{ background: palette.soft, color: palette.text, border: `1px solid ${palette.l2}` }}
+          >
+            {overallDelta === 0
+              ? tr(`維持每 ${formatAvg(latest.avgCadence)} 天`, `Steady at ${formatAvg(latest.avgCadence)}d`)
+              : overallDelta > 0
+                ? tr(`由 ${formatAvg(first.avgCadence)} 天 → ${formatAvg(latest.avgCadence)} 天（+${formatAvg(overallDelta)} 天）`, `${formatAvg(first.avgCadence)}d → ${formatAvg(latest.avgCadence)}d (+${formatAvg(overallDelta)}d)`)
+                : tr(`由 ${formatAvg(first.avgCadence)} 天 → ${formatAvg(latest.avgCadence)} 天（${formatAvg(overallDelta)} 天）`, `${formatAvg(first.avgCadence)}d → ${formatAvg(latest.avgCadence)}d (${formatAvg(overallDelta)}d)`)}
+          </span>
+        ) : (
+          <span
+            className="inline-flex items-center rounded-full px-2.5 py-1 font-body text-xs font-medium"
+            style={{ background: palette.soft, color: palette.text, border: `1px solid ${palette.l2}` }}
+          >
+            {tr(`本月平均每 ${formatAvg(latest.avgCadence)} 天`, `This month: every ${formatAvg(latest.avgCadence)}d`)}
+          </span>
+        )}
+      </div>
+
+      <p className="font-body text-xs text-petal-muted leading-relaxed">
+        {tr('依各時期設定的頻率加權計算每個月平均天數；之後調整頻率時，過去月份的歷史水位與平均值都會完整保留。', 'Day-weighted monthly average of your target cadence. Adjusting it later keeps past months and calendar history intact.')}
+      </p>
+
+      {/* Monthly bars */}
+      <div className="overflow-x-auto pb-1">
+        <div className="grid gap-2 items-end min-w-0" style={{ gridTemplateColumns: `repeat(${visible.length}, minmax(48px, 1fr))` }}>
+          {visible.map((m) => {
+            const pct = Math.max(18, Math.round((m.avgCadence / maxAvg) * 100));
+            return (
+              <div
+                key={m.month}
+                data-testid={`cadence-month-${m.month}`}
+                className="flex flex-col items-center gap-1"
+              >
+                <span className="font-body text-xs font-semibold" style={{ color: palette.text }}>
+                  {formatAvg(m.avgCadence)}{tr('天', 'd')}
+                </span>
+                <div className="w-full max-w-[36px] h-20 rounded-sm bg-gray-100 flex items-end overflow-hidden border border-gray-200/70">
+                  <div
+                    className="w-full rounded-t-sm transition-all"
+                    style={{
+                      height: `${pct}%`,
+                      background: `linear-gradient(180deg, ${palette.l3}, ${palette.full})`,
+                    }}
+                  />
+                </div>
+                <span className="font-body text-[11px] text-petal-ink-soft font-medium">
+                  {formatMonth(m.year, m.monthIndex)}
+                </span>
+                <span className="font-body text-[10px] text-petal-muted leading-none">
+                  {m.deltaFromPrev === null
+                    ? tr('起點', 'Start')
+                    : m.deltaFromPrev === 0
+                      ? '＝'
+                      : `${m.deltaFromPrev > 0 ? '+' : ''}${formatAvg(m.deltaFromPrev)}`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Setting adjustment milestones */}
+      {changes.length >= 2 && (
+        <div className="pt-3 border-t border-petal-rule-soft">
+          <div className="font-body text-[11px] text-petal-muted mb-1.5">
+            {tr('頻率調整紀錄', 'Cadence adjustments')}
+          </div>
+          <div className="flex flex-wrap gap-1.5" data-testid="cadence-adjustment-log">
+            {changes.slice(-8).map((c) => (
+              <span
+                key={c.effective_from}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-body text-[11px] bg-petal-cream-2/70 text-petal-ink-soft border border-petal-rule-soft"
+              >
+                <span>{c.effective_from.replace(/-/g, '/')}</span>
+                <span className="font-semibold" style={{ color: palette.text }}>
+                  {tr(`每 ${c.cadence_days} 天`, `${c.cadence_days}d`)}
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
