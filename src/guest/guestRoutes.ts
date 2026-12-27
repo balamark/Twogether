@@ -928,7 +928,27 @@ export const ROUTES: GuestRoute[] = [
     { tone: 'playful', text: tr('有人好像很久沒被我抱抱了，要不要來領取？', 'Someone hasn\'t been hugged in a while. Come claim it?') },
   ] }) },
   { method: 'post', re: P('/intimacy-requests'), handler: ({ db, body }) => {
-    const r = { id: gid('gir'), requester_id: ME, recipient_id: PARTNER, request_type: body.requestType ?? body.request_type ?? 'intimate', message_content: body.messageContent ?? body.message_content ?? '', status: 'pending', created_at: now(), requester_nickname: guestNickname(), recipient_nickname: guestPartnerNickname() };
+    const r = {
+      id: gid('gir'),
+      requester_id: ME,
+      recipient_id: PARTNER,
+      sender_id: ME,
+      receiver_id: PARTNER,
+      direction: 'sent',
+      request_type: body.requestType ?? body.request_type ?? 'intimate',
+      message_content: body.message ?? body.messageContent ?? body.message_content ?? '',
+      script_title: body.script_title ?? body.scriptTitle ?? null,
+      script_scenario: body.script_scenario ?? body.scriptScenario ?? null,
+      scheduled_time: body.scheduled_time ?? body.scheduledTime ?? null,
+      date_location: body.date_location ?? body.dateLocation ?? null,
+      date_theme: body.date_theme ?? body.dateTheme ?? null,
+      status: 'pending',
+      created_at: now(),
+      requester_nickname: guestNickname(),
+      recipient_nickname: guestPartnerNickname(),
+      sender_nickname: guestNickname(),
+      receiver_nickname: guestPartnerNickname(),
+    };
     t(db, 'intimacy_requests').unshift(r);
     return ok({ request: r, intimacy_request: r });
   } },

@@ -824,8 +824,9 @@ const LoveTimeApp = () => {
   // purchase) the upload modal re-opens pre-filled so no work is lost.
   const [pendingScriptDraft, setPendingScriptDraft] = useState<PendingScriptDraft | null>(null);
   const [showIntimacyRequestForm, setShowIntimacyRequestForm] = useState(false);
-  // Invitation type to open the form on (關係解方手冊 →「替代方案協商」); cleared on close.
+  // Invitation type to open the form on (關係解方手冊 →「替代方案協商」 / 關係溫度回顧 →「浪漫約會」); cleared on close.
   const [intimacyFormCategory, setIntimacyFormCategory] = useState<string | null>(null);
+  const [intimacyRefreshKey, setIntimacyRefreshKey] = useState(0);
   useEffect(() => {
     if (!showIntimacyRequestForm) setIntimacyFormCategory(null);
   }, [showIntimacyRequestForm]);
@@ -2806,8 +2807,15 @@ const LoveTimeApp = () => {
         return (
           <GrowView
             authState={authState}
+            intimateRecords={intimateRecords}
+            partnerNickname={nicknames.partner2}
             onInvitePartner={openPairingPrompt}
             onNavigate={setCurrentView}
+            onPlanDate={() => {
+              setIntimacyFormCategory('date');
+              setShowIntimacyRequestForm(true);
+            }}
+            intimacyRefreshKey={intimacyRefreshKey}
           />
         );
       // 我們 landing: the relationship's own home — two equal-weight cards
@@ -3072,6 +3080,11 @@ const LoveTimeApp = () => {
             setCurrentView('roleplay');
           }}
           onSendInvite={() => setShowIntimacyRequestForm(true)}
+          onPlanDate={() => {
+            setIntimacyFormCategory('date');
+            setShowIntimacyRequestForm(true);
+          }}
+          intimacyRefreshKey={intimacyRefreshKey}
           scripts={[...defaultRoleplayScripts, ...customScripts]}
           requestedTab={pendingIntimacyTab}
           onRequestedTabConsumed={() => setPendingIntimacyTab(null)}
@@ -3642,6 +3655,7 @@ const LoveTimeApp = () => {
           setCurrentView('intimacy-history');
         }}
         onSuccess={() => {
+          setIntimacyRefreshKey((n) => n + 1);
           showNotification({
             type: 'success',
             title: tr('親密邀請已發送', 'Intimacy invitation sent'),

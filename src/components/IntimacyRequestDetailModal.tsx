@@ -205,9 +205,26 @@ const IntimacyRequestDetailModal: React.FC<IntimacyRequestDetailModalProps> = ({
           {/* Original invitation */}
           <section>
             <div className="text-xs uppercase tracking-[0.12em] text-petal-muted mb-1.5">
-              {negotiation ? tr('💬 替代方案協商', '💬 Talk about alternatives') : tr('原邀請', 'Original invitation')}
+              {negotiation
+                ? tr('💬 替代方案協商', '💬 Talk about alternatives')
+                : request.requestType === 'date'
+                ? tr('🍷 約會邀請', '🍷 Date invitation')
+                : tr('原邀請', 'Original invitation')}
             </div>
             {!negotiation && <WhenBanner request={request} tz={tz} />}
+            {request.requestType === 'date' && (request.dateTheme || request.dateLocation) && (
+              <div
+                className="mb-3 rounded-xl border border-petal-rule-soft bg-petal-cream-2/40 px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-petal-ink-soft"
+                data-testid="request-date-meta"
+              >
+                {request.dateTheme && (
+                  <span className="font-medium text-petal-ink">🍷 {request.dateTheme}</span>
+                )}
+                {request.dateLocation && (
+                  <span>📍 {request.dateLocation}</span>
+                )}
+              </div>
+            )}
             <p className="text-petal-ink text-sm leading-relaxed whitespace-pre-wrap break-words">
               {request.messageContent}
             </p>

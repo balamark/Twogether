@@ -64,38 +64,55 @@ describe('computeRelationshipWarmth', () => {
   const now = Date.parse('2026-12-26T12:00:00Z');
   const tz = 'Asia/Taipei';
 
-  it('computes dates this month, latest experience, yearly memories, and mutual rhythm without double-counting same-day records', () => {
+  it('counts completed date invitations and date records without double-counting, and tracks upcoming dates', () => {
     const records = [
-      { date: '2026-12-20', time: '22:00', description: '一起泡澡聊天' },
-      { date: '2026-11-10', time: '21:30', roleplayScript: '隔壁被選走的小香' },
+      { date: '2026-12-20', time: '22:00', activityType: 'date', description: '大稻埕河堤散步' },
+      { date: '2026-12-21', time: '22:00', activityType: 'intimate', description: '睡前抱抱聊天' },
+      { date: '2026-11-10', time: '21:30', activityType: 'intimate', roleplayScript: '隔壁被選走的小香' },
     ];
     const items: IntimacyRequest[] = [
-      // Same day as record 2026-12-20 → should NOT double-count
+      // Same day as date record 2026-12-20 → should NOT double-count
       makeRequest({
         id: 'r1',
         direction: 'received',
+        requestType: 'date',
+        dateTheme: '散步兜風',
+        dateLocation: '大稻埕碼頭',
         status: 'accepted',
         scheduledTime: '2026-12-20T13:00:00Z', // 2026-12-20 21:00 Taipei
         createdAt: '2026-12-19T10:00:00Z',
-        scriptTitle: '溫柔之夜',
       }),
-      // Accepted invite on a distinct day in Dec (past) → counts as 2nd date this month
+      // Accepted date invite on a distinct day in Dec (past) → counts as 2nd completed date this month
       makeRequest({
         id: 'r2',
         direction: 'sent',
+        requestType: 'date',
+        dateTheme: '吃頓好料',
+        dateLocation: '信義區餐酒館',
         status: 'accepted',
         scheduledTime: '2026-12-24T13:00:00Z', // 2026-12-24 21:00 Taipei
         createdAt: '2026-12-22T10:00:00Z',
-        scriptTitle: '平安夜驚喜',
       }),
-      // Future scheduled accepted invite → not completed yet
+      // Future scheduled accepted date invite in Dec → upcoming, not completed yet
       makeRequest({
         id: 'r3',
         direction: 'received',
+        requestType: 'date',
+        dateTheme: '電影時光',
+        dateLocation: '威秀影城',
         status: 'accepted',
         scheduledTime: '2026-12-30T13:00:00Z',
         createdAt: '2026-12-25T10:00:00Z',
-        messageContent: '跨年前夕一起放鬆',
+        messageContent: '跨年前夕一起看電影',
+      }),
+      // Non-date accepted invite → counts in yearly memories, NOT in datesThisMonth
+      makeRequest({
+        id: 'r4',
+        direction: 'sent',
+        requestType: 'intimate',
+        status: 'accepted',
+        scheduledTime: '2026-12-23T13:00:00Z',
+        createdAt: '2026-12-23T10:00:00Z',
       }),
     ];
 
@@ -108,9 +125,10 @@ describe('computeRelationshipWarmth', () => {
       now,
     });
 
-    expect(warmth.datesThisMonth).toBe(2); // 12-20 (record) + 12-24 (accepted invite)
-    expect(warmth.memoriesThisYear).toBe(3); // 11-10 + 12-20 + 12-24
-    expect(warmth.latestExperience?.title).toContain('平安夜驚喜');
+    expect(warmth.datesThisMonth).toBe(2); // 12-20 (date record) + 12-24 (completed date invite)
+    expect(warmth.upcomingDatesThisMonth).toBe(1); // 12-30 upcoming accepted date invite
+    expect(warmth.memoriesThisYear).toBe(5); // 11-10, 12-20, 12-21 records + 12-23, 12-24 invites
+    expect(warmth.latestExperience?.title).toBe('🍷 吃頓好料・信義區餐酒館');
     expect(warmth.latestExperience?.dateYmd).toBe('2026-12-24');
     expect(warmth.recentInitiative).toEqual({
       tone: 'mutual',
@@ -157,8 +175,10 @@ describe('filterAndSortRequests & needsMessageTruncation', () => {
     makeRequest({
       id: 'a',
       status: 'pending',
-      messageContent: '這週五晚上想跟你單獨約會',
-      scriptTitle: '咖啡廳偶遇',
+      requestType: 'date',
+      dateTheme: '咖啡甜點',
+      dateLocation: '民生社區咖啡廳',
+      messageContent: '這週五下午想跟你單獨約會',
       createdAt: '2026-12-10T10:00:00Z',
       scheduledTime: '2026-12-28T12:00:00Z',
     }),
@@ -178,13 +198,16 @@ describe('filterAndSortRequests & needsMessageTruncation', () => {
     }),
   ];
 
-  it('filters by status and searches message/script', () => {
+  it('filters by status and searches message, script, and date location/theme', () => {
     expect(
       filterAndSortRequests(items, { query: '', statusFilter: 'pending', sortBy: 'newest' }).map((x) => x.id),
     ).toEqual(['a']);
     expect(
       filterAndSortRequests(items, { query: '小香', statusFilter: 'all', sortBy: 'newest' }).map((x) => x.id),
     ).toEqual(['b']);
+    expect(
+      filterAndSortRequests(items, { query: '民生社區', statusFilter: 'all', sortBy: 'newest' }).map((x) => x.id),
+    ).toEqual(['a']);
     expect(
       filterAndSortRequests(items, { query: '', statusFilter: 'declined', sortBy: 'newest' }).map((x) => x.id),
     ).toEqual(['c']);

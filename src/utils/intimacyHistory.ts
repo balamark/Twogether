@@ -39,8 +39,10 @@ export interface LatestExperience {
 export type RecentInitiativeTone = 'mutual' | 'me_only' | 'partner_only' | 'quiet';
 
 export interface RelationshipWarmth {
-  /** Number of intimate dates / shared moments completed in the current calendar month. */
+  /** Number of dates completed together in the current calendar month (date invitations + date records). */
   datesThisMonth: number;
+  /** Accepted date invitations scheduled later this month (not yet completed). */
+  upcomingDatesThisMonth: number;
   /** Most recent shared experience across intimate records and accepted invitations. */
   latestExperience: LatestExperience | null;
   /** Number of special memories accumulated in the current calendar year. */
@@ -114,6 +116,10 @@ function describeRecord(r: WarmthRecordInput): string {
 }
 
 function describeInvitation(it: IntimacyRequest): string {
+  if (it.requestType === 'date') {
+    const label = [it.dateTheme?.trim(), it.dateLocation?.trim()].filter(Boolean).join('・');
+    if (label) return `🍷 ${truncateText(label, 24)}`;
+  }
   if (it.scriptTitle?.trim()) return `🎭 ${truncateText(it.scriptTitle, 24)}`;
   if (it.messageContent?.trim()) return truncateText(it.messageContent, 28);
   return '';
@@ -143,23 +149,29 @@ export function computeRelationshipWarmth(params: {
       (it.status === 'accepted' || it.status === 'completed'),
   );
 
-  // Dates covered by explicit intimate records so accepted invites on the same
-  // day aren't double-counted.
+  // Track days covered by records (all records for yearly memories, and
+  // activityType === 'date' records for monthly completed dates).
   const recordedDays = new Set<string>();
-  let recordsThisMonth = 0;
+  const recordedDateDaysThisMonth = new Set<string>();
+  let dateRecordsThisMonth = 0;
   let recordsThisYear = 0;
 
   for (const r of records) {
     if (!r.date) continue;
     recordedDays.add(r.date);
-    if (r.date.startsWith(currentMonth)) recordsThisMonth += 1;
+    if (r.date.startsWith(currentMonth) && r.activityType === 'date') {
+      dateRecordsThisMonth += 1;
+      recordedDateDaysThisMonth.add(r.date);
+    }
     if (r.date.startsWith(currentYear)) recordsThisYear += 1;
   }
 
-  // Count completed/accepted invitations that happened on dates not already
-  // logged as an intimate record, avoiding future scheduled dates that haven't
-  // occurred yet when counting "completed dates".
-  const extraMonthDays = new Set<string>();
+  // Accepted date invitations count directly toward monthly completed dates
+  // once their scheduled time (or response) has arrived; future scheduled dates
+  // this month are surfaced separately as upcomingDatesThisMonth.
+  let completedDateInvitesThisMonth = 0;
+  let upcomingDatesThisMonth = 0;
+  const countedDateInviteDays = new Set<string>();
   const extraYearDays = new Set<string>();
 
   for (const it of acceptedInvites) {
@@ -168,17 +180,26 @@ export function computeRelationshipWarmth(params: {
     const eventYmd = formatYmdInTz(eventIso, tz);
     if (!eventYmd) continue;
 
-    // A scheduled date in the future hasn't been completed yet.
     const isPastOrToday =
       !it.scheduledTime || (Number.isFinite(eventTs) && eventTs <= now) || eventYmd <= todayYmd;
 
+    if (it.requestType === 'date' && eventYmd.startsWith(currentMonth)) {
+      if (isPastOrToday) {
+        if (!recordedDateDaysThisMonth.has(eventYmd) && !countedDateInviteDays.has(eventYmd)) {
+          completedDateInvitesThisMonth += 1;
+          countedDateInviteDays.add(eventYmd);
+        }
+      } else {
+        upcomingDatesThisMonth += 1;
+      }
+    }
+
     if (isPastOrToday && !recordedDays.has(eventYmd)) {
-      if (eventYmd.startsWith(currentMonth)) extraMonthDays.add(eventYmd);
       if (eventYmd.startsWith(currentYear)) extraYearDays.add(eventYmd);
     }
   }
 
-  const datesThisMonth = recordsThisMonth + extraMonthDays.size;
+  const datesThisMonth = dateRecordsThisMonth + completedDateInvitesThisMonth;
   const memoriesThisYear = recordsThisYear + extraYearDays.size;
 
   // Most recent shared experience across intimate records and past/accepted invitations.
@@ -249,6 +270,7 @@ export function computeRelationshipWarmth(params: {
 
   return {
     datesThisMonth,
+    upcomingDatesThisMonth,
     latestExperience,
     memoriesThisYear,
     recentInitiative: {
@@ -285,6 +307,8 @@ export function filterAndSortRequests(
       it.messageContent,
       it.scriptTitle,
       it.scriptScenario,
+      it.dateLocation,
+      it.dateTheme,
       it.responseMessage,
       it.alternativeContent,
       it.senderNickname,

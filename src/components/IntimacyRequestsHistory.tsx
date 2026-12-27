@@ -4,10 +4,9 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Heart,
+  MapPin,
   RefreshCw,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import apiService from '../services/api';
@@ -15,6 +14,7 @@ import type { IntimacyRequest, IntimacyRequestStats, IntimacyRequestNudge } from
 import IntimacyRequestDetailModal from './IntimacyRequestDetailModal';
 import AlternativePlansPanel from './AlternativePlansPanel';
 import type { PlanScript } from './AlternativePlansPanel';
+import RelationshipWarmthCard from './RelationshipWarmthCard';
 import { intimacyStatusLabel, intimacyStatusBadgeClass, isAwaitingResponse } from './intimacyStatus';
 import { useTimezone } from '../contexts/TimezoneContext';
 import { formatDate, formatDateTime } from '../utils/datetime';
@@ -26,7 +26,6 @@ import {
   computeRelationshipWarmth,
   filterAndSortRequests,
   needsMessageTruncation,
-  type RelationshipWarmth,
   type SortOption,
   type StatusFilter,
   type WarmthRecordInput,
@@ -55,6 +54,10 @@ interface IntimacyRequestsHistoryProps {
   onViewScript?: (title: string) => void;
   /** Empty-state CTA: open the send-invite form. */
   onSendInvite?: () => void;
+  /** Open the send-invite form directly on the Date (浪漫約會) category. */
+  onPlanDate?: () => void;
+  /** Incremented whenever a new invitation is sent so the list refreshes immediately. */
+  intimacyRefreshKey?: number;
   /** The couple's roleplay scripts, offered when building a 共同方案. */
   scripts?: PlanScript[];
   /** Open on this tab (e.g. 共同方案 from the invite modal), then consumed. */
@@ -90,18 +93,14 @@ function writeBoolPref(key: string, value: boolean): void {
   }
 }
 
-function formatYmdShort(ymd: string): string {
-  const parts = ymd.split('-');
-  if (parts.length !== 3) return ymd;
-  return `${Number(parts[1])}/${Number(parts[2])}`;
-}
-
 export const IntimacyRequestsHistory: React.FC<IntimacyRequestsHistoryProps> = ({
   authState,
   partnerNickname,
   intimateRecords,
   onViewScript,
   onSendInvite,
+  onPlanDate,
+  intimacyRefreshKey = 0,
   scripts,
   requestedTab,
   onRequestedTabConsumed,
@@ -143,6 +142,12 @@ export const IntimacyRequestsHistory: React.FC<IntimacyRequestsHistoryProps> = (
   const loading = history.loading;
   const error = history.error ? (history.error.message || tr('載入失敗', 'Couldn\'t load')) : null;
   const refetch = history.refetch;
+
+  useEffect(() => {
+    if (intimacyRefreshKey > 0) {
+      void refetch();
+    }
+  }, [intimacyRefreshKey, refetch]);
 
   const records = intimateRecords ?? EMPTY_RECORDS;
 
@@ -512,6 +517,7 @@ export const IntimacyRequestsHistory: React.FC<IntimacyRequestsHistoryProps> = (
             partnerNickname={partnerNickname}
             collapsed={warmthCollapsed}
             onToggleCollapsed={toggleWarmthCollapsed}
+            onPlanDate={onPlanDate}
           />
         </>
       )}
@@ -743,139 +749,6 @@ function StatsDashboardCard({
   );
 }
 
-function RelationshipWarmthCard({
-  warmth,
-  partnerNickname,
-  collapsed,
-  onToggleCollapsed,
-}: {
-  warmth: RelationshipWarmth;
-  partnerNickname?: string;
-  collapsed: boolean;
-  onToggleCollapsed: () => void;
-}) {
-  const partnerLabel = partnerNickname?.trim() || tr('對方', 'your partner');
-
-  const initiativeCopy = (() => {
-    switch (warmth.recentInitiative.tone) {
-      case 'mutual':
-        return {
-          headline: tr('彼此都有主動發起', 'Both reaching out'),
-          detail: tr('近 30 天雙方都有發出邀請，默契持續升溫中', 'Both of you have initiated invitations in the last 30 days'),
-        };
-      case 'me_only':
-        return {
-          headline: tr('最近有持續發起邀請', 'Keeping the spark going'),
-          detail: tr('近 30 天主要由你先開口，也可以輕鬆問問對方想怎麼約', 'You\'ve initiated recently — feel free to invite their ideas too'),
-        };
-      case 'partner_only':
-        return {
-          headline: tr(`${partnerLabel}近期主動發起`, `${partnerLabel} reached out`),
-          detail: tr('近 30 天由對方先開口，偶爾回送一次小邀請會很暖', 'Your partner initiated recently — sending a small invite back feels warm'),
-        };
-      default:
-        return {
-          headline: tr('最近步調稍微安靜', 'A quieter stretch lately'),
-          detail: tr('近 30 天還沒有新邀請，挑個輕鬆的晚上主動約一下吧', 'No new invitations in the last 30 days — any calm evening is a good start'),
-        };
-    }
-  })();
-
-  return (
-    <section
-      className="bg-white rounded-2xl border border-petal-rule-soft shadow-soft p-4 sm:p-5"
-      data-testid="relationship-warmth-card"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Heart className="w-4 h-4 text-petal-rose-deep shrink-0" aria-hidden="true" />
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-petal-ink leading-snug">
-              {tr('關係溫度回顧', 'Relationship warmth')}
-            </h3>
-            {!collapsed && (
-              <p className="text-xs text-petal-muted">
-                {tr('回看你們一起留下的美好時刻，不打分數、只留紀念。', 'A gentle look back at your shared moments — memories, never a scoreboard.')}
-              </p>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onToggleCollapsed}
-          aria-expanded={!collapsed}
-          data-testid="warmth-collapse-toggle"
-          className="inline-flex items-center gap-1 text-xs text-petal-muted hover:text-petal-ink px-2 py-1 -mr-1 rounded-lg hover:bg-petal-cream-2/50 transition-colors shrink-0"
-        >
-          <span>{collapsed ? tr('展開', 'Expand') : tr('收合', 'Collapse')}</span>
-          {collapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-        </button>
-      </div>
-
-      {!collapsed && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3.5" data-testid="warmth-grid">
-          {/* 1. 本月一起完成了幾次約會 */}
-          <div className="rounded-xl bg-petal-cream-2/40 p-3.5" data-testid="warmth-dates-month">
-            <div className="text-[11px] text-petal-muted">{tr('本月一起完成的約會', 'Dates together this month')}</div>
-            <div className="mt-1 flex items-baseline gap-1">
-              <span className="text-xl font-semibold tabular-nums text-petal-ink">{warmth.datesThisMonth}</span>
-              <span className="text-xs text-petal-muted">{tr('次', 'times')}</span>
-            </div>
-            <p className="mt-1 text-xs text-petal-ink-soft leading-relaxed">
-              {warmth.datesThisMonth > 0
-                ? tr('謝謝你們為彼此留出專心相處的時間', 'Thank you for making space just for the two of you')
-                : tr('本月還沒安排約會，隨時都可以輕鬆起頭', 'No dates logged this month yet — start whenever it feels right')}
-            </p>
-          </div>
-
-          {/* 2. 最近一次共同體驗 */}
-          <div className="rounded-xl bg-petal-cream-2/40 p-3.5" data-testid="warmth-latest-experience">
-            <div className="text-[11px] text-petal-muted">{tr('最近一次共同體驗', 'Most recent shared moment')}</div>
-            <div className="mt-1 text-sm font-medium text-petal-ink leading-snug line-clamp-2">
-              {warmth.latestExperience
-                ? warmth.latestExperience.title || tr('一段珍貴的兩人時光', 'A cherished moment together')
-                : tr('等待你們的第一個紀錄', 'Waiting for your first moment')}
-            </div>
-            <p className="mt-1 text-xs text-petal-ink-soft">
-              {warmth.latestExperience
-                ? tr(`記錄於 ${formatYmdShort(warmth.latestExperience.dateYmd)}`, `On ${formatYmdShort(warmth.latestExperience.dateYmd)}`)
-                : tr('完成約會或接受邀請後會出現在這裡', 'Appears once you share a date or accept an invite')}
-            </p>
-          </div>
-
-          {/* 3. 今年累積了幾次特別的回憶 */}
-          <div className="rounded-xl bg-petal-cream-2/40 p-3.5" data-testid="warmth-memories-year">
-            <div className="text-[11px] text-petal-muted flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-petal-rose-deep" aria-hidden="true" />
-              <span>{tr('今年累積的特別回憶', 'Special memories this year')}</span>
-            </div>
-            <div className="mt-1 flex items-baseline gap-1">
-              <span className="text-xl font-semibold tabular-nums text-petal-ink">{warmth.memoriesThisYear}</span>
-              <span className="text-xs text-petal-muted">{tr('次', 'memories')}</span>
-            </div>
-            <p className="mt-1 text-xs text-petal-ink-soft leading-relaxed">
-              {warmth.memoriesThisYear > 0
-                ? tr('每一次靠近，都在替這一年留下溫度', 'Every close moment adds warmth to your year')
-                : tr('今年的故事正準備從下一次約會開始', 'This year\'s story begins with your next shared moment')}
-            </p>
-          </div>
-
-          {/* 4. 兩個人最近有沒有持續發起邀請 */}
-          <div className="rounded-xl bg-petal-cream-2/40 p-3.5" data-testid="warmth-recent-initiative">
-            <div className="text-[11px] text-petal-muted">{tr('最近彼此發起邀請的節奏', 'Recent invitation rhythm')}</div>
-            <div className="mt-1 text-sm font-medium text-petal-ink leading-snug">
-              {initiativeCopy.headline}
-            </div>
-            <p className="mt-1 text-xs text-petal-ink-soft leading-relaxed">
-              {initiativeCopy.detail}
-            </p>
-          </div>
-        </div>
-      )}
-    </section>
-  );
-}
-
 function RequestList({
   items,
   totalInTab,
@@ -929,6 +802,7 @@ function RequestList({
     <ul className="space-y-2.5" role="tabpanel">
       {items.map((it) => {
         const hasAlternative = !!(it.alternativeContent || it.alternativeScheduledTime);
+        const isDate = it.requestType === 'date';
         const isLong = needsMessageTruncation(it.messageContent);
         const isExpanded = Boolean(expandedIds[it.id]);
 
@@ -936,7 +810,11 @@ function RequestList({
           ? formatDateTime(it.scheduledTime, tz)
           : it.requestType === 'negotiation'
             ? tr('💬 替代方案協商', '💬 Talk about alternatives')
-            : tr('即時邀請', 'Right now');
+            : isDate
+              ? it.dateTheme
+                ? `🍷 ${it.dateTheme}`
+                : tr('🍷 約會邀請', '🍷 Date invitation')
+              : tr('即時邀請', 'Right now');
 
         return (
           <li key={it.id}>
@@ -971,10 +849,17 @@ function RequestList({
                 </span>
               </div>
 
-              {/* Negotiation tag when scheduledTime is already occupying the primary title */}
+              {/* Negotiation / Date category tag when scheduledTime occupies the primary title */}
               {it.requestType === 'negotiation' && it.scheduledTime && (
                 <div className="mt-1 text-xs text-petal-rose-deep">
                   {tr('💬 替代方案協商', '💬 Talk about alternatives')}
+                </div>
+              )}
+              {isDate && it.scheduledTime && (
+                <div className="mt-1 text-xs text-petal-rose-deep" data-testid="request-row-date-tag">
+                  {it.dateTheme
+                    ? tr(`🍷 約會・${it.dateTheme}`, `🍷 Date · ${it.dateTheme}`)
+                    : tr('🍷 約會邀請', '🍷 Date invitation')}
                 </div>
               )}
 
@@ -1004,9 +889,18 @@ function RequestList({
                 </div>
               )}
 
-              {/* Row 3: Lower-weight script label & alternative tag */}
-              {(it.scriptTitle || hasAlternative) && (
+              {/* Row 3: Lower-weight script label, date location & alternative tag */}
+              {(it.scriptTitle || it.dateLocation || hasAlternative) && (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
+                  {it.dateLocation && (
+                    <span
+                      className="inline-flex items-center gap-1 text-xs text-petal-muted"
+                      data-testid="request-row-date-location"
+                    >
+                      <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{it.dateLocation}</span>
+                    </span>
+                  )}
                   {it.scriptTitle && (
                     <span
                       className="text-xs text-petal-muted"

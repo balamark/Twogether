@@ -10,7 +10,7 @@ async function skipTour(page: Page) {
   });
 }
 
-test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
+test.describe('親密邀請紀錄 UI redesign, 約會類別 & 關係溫度回顧', () => {
   test('renders compact collapsible stats, single-row segmented control, card hierarchy, search/filter/sort, and relationship warmth', async ({ page }) => {
     await skipTour(page);
     await page.goto('/');
@@ -91,9 +91,12 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
           sender_id: me,
           receiver_id: partner,
           direction: 'sent',
-          request_type: 'playful',
-          message_content: '想聽你說晚安再抱著睡',
+          request_type: 'date',
+          date_theme: '吃頓好料',
+          date_location: '大稻埕餐酒館',
+          message_content: '這週辛苦了，想約你去吃頓好料好好放鬆',
           status: 'accepted',
+          scheduled_time: isoAgo(1),
           created_at: isoAgo(3),
           responded_at: isoAgo(3),
           requester_nickname: '小安',
@@ -109,9 +112,12 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
     expect(seeded).toBe(true);
     await page.reload();
 
-    // Open 親密邀請紀錄 from guest menu
-    await page.getByTestId('guest-menu-toggle').click();
-    await page.getByTestId('user-menu-intimacy-history').click();
+    // Open 親密邀請紀錄 from 我們 → 紀錄時光 direct entry card
+    await page.getByTestId('nav-tab-us').click();
+    await page.getByTestId('us-calendar-entry').click();
+    const historyEntry = page.getByTestId('calendar-intimacy-history-entry');
+    await expect(historyEntry).toBeVisible();
+    await historyEntry.click();
 
     // 1. Compact collapsible stats dashboard
     const statsCard = page.getByTestId('intimacy-stats-card');
@@ -169,12 +175,32 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
     await page.getByTestId('intimacy-sort-select').selectOption('oldest');
     await expect(cards.first()).toContainText('今晚臨時加班好累');
 
-    // 6. Relationship warmth / review card
-    const warmthCard = page.getByTestId('relationship-warmth-card');
-    await expect(warmthCard).toBeVisible();
+    // Check date metadata on Sent tab
+    await page.getByRole('tab', { name: /我發送的/ }).click();
+    await expect(page.getByTestId('request-row-date-tag').first()).toContainText('吃頓好料');
+    await expect(page.getByTestId('request-row-date-location').first()).toContainText('大稻埕餐酒館');
+
+    // 6. Relationship warmth card in 成長 tab + sending a new Date invitation
+    await page.getByTestId('nav-tab-grow').click();
+    const growWarmthCard = page.getByTestId('relationship-warmth-card');
+    await expect(growWarmthCard).toBeVisible();
     await expect(page.getByTestId('warmth-dates-month')).toBeVisible();
     await expect(page.getByTestId('warmth-latest-experience')).toBeVisible();
     await expect(page.getByTestId('warmth-memories-year')).toBeVisible();
     await expect(page.getByTestId('warmth-recent-initiative')).toContainText('彼此都有主動發起');
+
+    // Launch Date invitation from Grow → Relationship Warmth card
+    await page.getByTestId('warmth-plan-date-btn').click();
+    await expect(page.getByTestId('date-invite-explainer')).toBeVisible();
+    await page.getByTestId('date-theme-cafe').click();
+    await page.getByTestId('date-location-input').fill('民生社區手沖咖啡館');
+    await page.getByTestId('intimacy-preview-btn').click();
+    await expect(page.getByTestId('date-confirm-location')).toContainText('民生社區手沖咖啡館');
+    await page.getByTestId('intimacy-send-btn').click();
+
+    // Verify new Date invitation appears immediately in 親密邀請紀錄 → 發送的
+    await page.getByTestId('warmth-open-history-btn').click();
+    await page.getByRole('tab', { name: /我發送的/ }).click();
+    await expect(page.getByTestId('intimacy-card').first()).toContainText('民生社區手沖咖啡館');
   });
 });

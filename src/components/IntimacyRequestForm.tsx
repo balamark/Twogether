@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Heart, Clock, Send, Sparkles, X, RefreshCw, Wand2, ThumbsUp, ThumbsDown, Check, ChevronDown, ChevronUp, ArrowDownUp, Search, Store } from 'lucide-react';
+import { Heart, Clock, Send, Sparkles, X, RefreshCw, Wand2, ThumbsUp, ThumbsDown, Check, ChevronDown, ChevronUp, ArrowDownUp, Search, Store, MapPin, Calendar } from 'lucide-react';
 import { apiService } from '../services/api';
 import type {
   IntimacyTemplate,
@@ -148,6 +148,15 @@ const NEGOTIATION_STARTER = tr(
   'I\'d like to talk about our intimacy. When what we hoped for can\'t happen right now, is there another way we\'d both enjoy and want? Here\'s what I need:',
 );
 
+const DATE_THEMES: { key: string; emoji: string; label: string; starter: string }[] = [
+  { key: 'dinner', emoji: '🍽️', label: tr('吃頓好料', 'Dinner date'), starter: tr('想約你一起去吃頓好料，好好放鬆聊聊天～', 'Would love to take you out for a great meal and unhurried conversation.') },
+  { key: 'movie', emoji: '🎬', label: tr('電影時光', 'Movie night'), starter: tr('想找一部我們都想看的電影，窩在一起度過兩個人的晚上。', 'Let\'s pick a movie we both want to see and spend a cozy evening together.') },
+  { key: 'walk', emoji: '🚶', label: tr('散步兜風', 'Evening walk'), starter: tr('最近好想跟你慢慢散步吹吹風，不用趕時間，單純待在一起。', 'I\'d love to go for a slow walk with you — no rush, just time together.') },
+  { key: 'home', emoji: '🏠', label: tr('在家約會', 'Date at home'), starter: tr('今晚想在家裡來場專屬我們的小約會，點喜歡的飲料、放音樂一起放鬆。', 'Let\'s have a cozy date night at home with good music and our favorite drinks.') },
+  { key: 'cafe', emoji: '☕', label: tr('咖啡甜點', 'Cafe & dessert'), starter: tr('找間安靜舒服的咖啡廳，一起喝咖啡吃甜點，把下午留給彼此。', 'Let\'s find a quiet cafe for coffee and dessert and keep the afternoon just for us.') },
+  { key: 'trip', emoji: '🧳', label: tr('一日小旅行', 'Day trip'), starter: tr('想安排一趟輕鬆的小旅行，換個風景、創造新的共同回憶！', 'Let\'s plan a relaxed day trip, enjoy a change of scenery, and make new memories together!') },
+];
+
 // One plan in the 替代方案協商 picker: tick to attach, peek at its script.
 const PlanOption: React.FC<{
   testId: string;
@@ -249,6 +258,10 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
   // from the 8-step "當我情緒上來時，你可以這樣接住我" guide.
   const [guidanceSelected, setGuidanceSelected] = useState<Set<string>>(new Set());
 
+  // Date branch state (浪漫約會)
+  const [dateTheme, setDateTheme] = useState('');
+  const [dateLocation, setDateLocation] = useState('');
+
   // 替代方案協商: the couple's live shared plans, and the ones picked to discuss.
   const [negotiationPlans, setNegotiationPlans] = useState<AlternativePlan[] | null>(null);
   const [negotiationPlansError, setNegotiationPlansError] = useState<string | null>(null);
@@ -260,6 +273,7 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
   const tz = useTimezone();
 
   const categories = [
+    { id: 'date', name: tr('浪漫約會', 'Date night'), emoji: '🍷', description: tr('安排專屬兩人的約會：選好時間、地點與行程內容，完成後會計入本月約會紀錄', 'Plan a date for two: set the time, place, and plan — completed dates count toward your monthly dates') },
     { id: 'compliment', name: tr('甜蜜讚美', 'Sweet compliment'), emoji: '💕', description: tr('發送溫馨的讚美和愛意給伴侶', 'Send your partner warm compliments and love') },
     { id: 'reconciliation', name: tr('真心和解', 'Make up for real'), emoji: '🤝', description: tr('冷戰／吵架後，AI 幫你想一句中性、給台階的破冰開場白', 'After a cold war or a fight, AI helps you find a neutral opener that offers a way back') },
     { id: 'guidance', name: tr('情緒指引', 'Emotion guide'), emoji: '🧭', description: tr('把「當我情緒上來時，你可以這樣接住我」的指引挑幾句傳給對方', 'Pick a few lines from "when my feelings rise, here\'s how you can hold me" and send them') },
@@ -267,6 +281,8 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
     { id: 'roleplay', name: tr('角色扮演', 'Role play'), emoji: '🎭', description: tr('選擇你們的劇本，AI 幫你想 5 句入戲開場邀請', 'Pick your script, and AI suggests 5 in-character opening invitations') },
     { id: 'custom', name: tr('自訂訊息', 'Custom message'), emoji: '✨', description: tr('完全客製化你的親密邀請', 'Fully customize your intimacy invitation') },
   ];
+
+  const isDate = selectedCategory === 'date';
 
   const isRoleplay = selectedCategory === 'roleplay';
 
@@ -282,7 +298,7 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
     ? ['category', 'reconcile', 'customize', 'confirm']
     : isGuidance
     ? ['category', 'guidance', 'customize', 'confirm']
-    : selectedCategory === 'custom' || isNegotiation
+    : selectedCategory === 'custom' || isNegotiation || isDate
     ? ['category', 'customize', 'confirm']
     : ['category', 'template', 'customize', 'confirm'];
 
@@ -350,6 +366,7 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
     if (
       selectedCategory &&
       selectedCategory !== 'custom' &&
+      selectedCategory !== 'date' &&
       selectedCategory !== 'roleplay' &&
       selectedCategory !== 'reconciliation' &&
       selectedCategory !== 'negotiation'
@@ -462,7 +479,12 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
     setSelectedCategory(categoryId);
     setSelectedTemplate(null);
     setCustomMessage('');
-    if (categoryId === 'custom') {
+    setDateTheme('');
+    setDateLocation('');
+    if (categoryId === 'date') {
+      setRequestType('scheduled');
+      setCurrentStep('customize');
+    } else if (categoryId === 'custom') {
       setCurrentStep('customize');
     } else if (categoryId === 'negotiation') {
       setRequestType('intimate');
@@ -646,7 +668,9 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
       await apiService.createIntimacyRequest({
         messageContent,
         requestType:
-          selectedCategory === 'compliment'
+          isDate
+            ? 'date'
+            : selectedCategory === 'compliment'
             ? 'compliment'
             : selectedCategory === 'reconciliation'
             ? 'reconciliation'
@@ -660,6 +684,8 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
         // it) knows what the in-character message refers to and can jump to it.
         scriptTitle: isRoleplay ? selectedScript?.title : undefined,
         scriptScenario: isRoleplay ? selectedScript?.scenario : undefined,
+        dateLocation: isDate ? dateLocation.trim() || undefined : undefined,
+        dateTheme: isDate ? dateTheme.trim() || undefined : undefined,
         scheduledTime:
           !isNegotiation && requestType === 'scheduled' && scheduledTime ? localInputToIsoInTz(scheduledTime, tz) : undefined,
         altPlanIds,
@@ -683,6 +709,8 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
     setCustomMessage('');
     setRequestType('intimate');
     setScheduledTime('');
+    setDateTheme('');
+    setDateLocation('');
     setError(null);
     setScriptCategory('all');
     setScriptTag(null);
@@ -722,7 +750,7 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
     ? 'reconcile'
     : isGuidance
     ? 'guidance'
-    : selectedCategory === 'custom' || isNegotiation
+    : selectedCategory === 'custom' || isNegotiation || isDate
     ? 'category'
     : 'template';
 
@@ -1570,7 +1598,9 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h4 className="text-lg font-medium text-gray-900">
-                  {selectedCategory === 'compliment'
+                  {isDate
+                    ? tr('安排你們的約會', 'Plan your date')
+                    : selectedCategory === 'compliment'
                     ? tr('自訂讚美內容', 'Custom compliment')
                     : selectedCategory === 'reconciliation'
                     ? tr('自訂和解內容', 'Custom make-up message')
@@ -1582,6 +1612,15 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
                   {tr('返回', 'Back')}
                 </button>
               </div>
+
+              {isDate && (
+                <div className="rounded-lg border border-pink-200 bg-pink-50 p-3 text-xs text-gray-700 leading-relaxed" data-testid="date-invite-explainer">
+                  {tr(
+                    '🍷 約會邀請被對方接受並完成後，會自動計入「成長 › 關係溫度回顧」的本月完成約會次數。',
+                    '🍷 Once accepted and completed, date invitations count toward your monthly completed dates in Grow › Relationship warmth.',
+                  )}
+                </div>
+              )}
 
               {isRoleplay && selectedAiLevel && (
                 <p className="text-xs text-gray-500">
@@ -1604,20 +1643,50 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
               )}
 
               <div className="space-y-4">
+                {isDate && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      {tr('約會主題（選填）', 'Date theme (optional)')}
+                    </label>
+                    <div className="flex flex-wrap gap-2" data-testid="date-theme-chips">
+                      {DATE_THEMES.map((theme) => {
+                        const active = dateTheme === theme.label;
+                        return (
+                          <button
+                            key={theme.key}
+                            type="button"
+                            data-testid={`date-theme-${theme.key}`}
+                            onClick={() => {
+                              if (active) {
+                                setDateTheme('');
+                              } else {
+                                setDateTheme(theme.label);
+                                if (!customMessage.trim()) {
+                                  setCustomMessage(theme.starter);
+                                }
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs border transition-colors ${
+                              active
+                                ? 'bg-pink-500 text-white border-pink-500 font-medium'
+                                : 'bg-white text-gray-700 border-gray-200 hover:border-pink-300'
+                            }`}
+                          >
+                            <span aria-hidden="true">{theme.emoji}</span>
+                            <span>{theme.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {!isNegotiation && (
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">{tr('邀請類型', 'Invitation type')}</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    {isDate ? tr('約會時間方式', 'When') : tr('邀請類型', 'Invitation type')}
+                  </label>
                   <div className="flex space-x-4">
-                    <label className="flex items-center">
-                      <input
-                        type="radio"
-                        value="intimate"
-                        checked={requestType === 'intimate'}
-                        onChange={(e) => setRequestType(e.target.value as 'intimate')}
-                        className="mr-2"
-                      />
-                      <span>{tr('立即邀請', 'Invite now')}</span>
-                    </label>
                     <label className="flex items-center">
                       <input
                         type="radio"
@@ -1628,6 +1697,16 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
                       />
                       <span>{tr('預約時間', 'Schedule')}</span>
                     </label>
+                    <label className="flex items-center">
+                      <input
+                        type="radio"
+                        value="intimate"
+                        checked={requestType === 'intimate'}
+                        onChange={(e) => setRequestType(e.target.value as 'intimate')}
+                        className="mr-2"
+                      />
+                      <span>{isDate ? tr('臨時約／今天就好', 'Spontaneous / today') : tr('立即邀請', 'Invite now')}</span>
+                    </label>
                   </div>
                 </div>
                 )}
@@ -1635,10 +1714,14 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
                 {!isNegotiation && requestType === 'scheduled' && (
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-2">
-                      {tr('預約時間（以', 'Scheduled time (shown in ')} {getTimezoneShortLabel(tz)} {tr('顯示）', ')')}
+                      {isDate
+                        ? tr('約會時間（以', 'Date & time (shown in ')
+                        : tr('預約時間（以', 'Scheduled time (shown in ')}{' '}
+                      {getTimezoneShortLabel(tz)} {tr('顯示）', ')')}
                     </label>
                     <input
                       type="datetime-local"
+                      data-testid="intimacy-scheduled-time-input"
                       value={scheduledTime}
                       onChange={(e) => setScheduledTime(e.target.value)}
                       className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 focus:border-transparent"
@@ -1649,16 +1732,46 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
                   </div>
                 )}
 
+                {isDate && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      {tr('約會地點（選填）', 'Location (optional)')}
+                    </label>
+                    <div className="relative">
+                      <MapPin className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                      <input
+                        type="text"
+                        data-testid="date-location-input"
+                        value={dateLocation}
+                        onChange={(e) => setDateLocation(e.target.value)}
+                        maxLength={200}
+                        placeholder={tr('例如：大稻埕碼頭、巷口餐酒館、家裡客廳…', 'e.g. Riverside park, favorite bistro, our living room…')}
+                        className="w-full pl-9 pr-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 focus:border-transparent text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
-                    {selectedCategory === 'compliment' ? tr('讚美內容 *', 'Compliment *') : selectedCategory === 'reconciliation' ? tr('和解內容 *', 'Make-up message *') : isNegotiation ? tr('想討論的內容 *', 'What you\'d like to talk about *') : tr('邀請內容 *', 'Invitation *')}
+                    {isDate
+                      ? tr('約會內容與想說的話 *', 'Date plan & note *')
+                      : selectedCategory === 'compliment'
+                      ? tr('讚美內容 *', 'Compliment *')
+                      : selectedCategory === 'reconciliation'
+                      ? tr('和解內容 *', 'Make-up message *')
+                      : isNegotiation
+                      ? tr('想討論的內容 *', 'What you\'d like to talk about *')
+                      : tr('邀請內容 *', 'Invitation *')}
                   </label>
                   <textarea
                     data-testid="intimacy-message-input"
                     value={customMessage}
                     onChange={(e) => setCustomMessage(e.target.value)}
                     placeholder={
-                      selectedCategory === 'compliment'
+                      isDate
+                        ? tr('寫下你想一起做的事、行程小安排，或是想對另一半說的話…', 'Share what you want to do together, any little plan, or a note for your partner…')
+                        : selectedCategory === 'compliment'
                         ? tr('輸入你想對伴侶說的甜蜜讚美...', 'Write a sweet compliment for your partner...')
                         : selectedCategory === 'reconciliation'
                         ? tr('輸入你的真誠道歉和和解訊息...', 'Write your sincere apology and make-up message...')
@@ -1762,7 +1875,15 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h4 className="text-lg font-medium text-gray-900">
-                  {selectedCategory === 'compliment' ? tr('確認讚美內容', 'Confirm your compliment') : selectedCategory === 'reconciliation' ? tr('確認和解內容', 'Confirm your make-up message') : isNegotiation ? tr('確認討論邀請', 'Confirm your invitation to talk') : tr('確認邀請內容', 'Confirm your invitation')}
+                  {isDate
+                    ? tr('確認約會邀請', 'Confirm your date invitation')
+                    : selectedCategory === 'compliment'
+                    ? tr('確認讚美內容', 'Confirm your compliment')
+                    : selectedCategory === 'reconciliation'
+                    ? tr('確認和解內容', 'Confirm your make-up message')
+                    : isNegotiation
+                    ? tr('確認討論邀請', 'Confirm your invitation to talk')
+                    : tr('確認邀請內容', 'Confirm your invitation')}
                 </h4>
                 <button onClick={() => setCurrentStep('customize')} className="text-sm text-pink-600 hover:text-pink-700">
                   {tr('編輯內容', 'Edit')}
@@ -1771,11 +1892,30 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
 
               <div className="bg-pink-50 border border-pink-200 rounded-lg p-4">
                 <div className="flex items-start space-x-3">
-                  <Heart className="w-6 h-6 text-pink-500 mt-1" />
-                  <div className="flex-1">
-                    <h5 className="font-medium text-gray-900 mb-2">
-                      {selectedCategory === 'compliment' ? tr('你的甜蜜讚美', 'Your sweet compliment') : selectedCategory === 'reconciliation' ? tr('你的真心和解', 'Your heartfelt make-up message') : isNegotiation ? tr('💬 替代方案協商', '💬 Talk about alternatives') : tr('你的親密邀請', 'Your intimacy invitation')}
-                    </h5>
+                  {isDate ? (
+                    <Calendar className="w-6 h-6 text-pink-500 mt-1 shrink-0" />
+                  ) : (
+                    <Heart className="w-6 h-6 text-pink-500 mt-1 shrink-0" />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      <h5 className="font-medium text-gray-900">
+                        {isDate
+                          ? tr('🍷 你的約會邀請', '🍷 Your date invitation')
+                          : selectedCategory === 'compliment'
+                          ? tr('你的甜蜜讚美', 'Your sweet compliment')
+                          : selectedCategory === 'reconciliation'
+                          ? tr('你的真心和解', 'Your heartfelt make-up message')
+                          : isNegotiation
+                          ? tr('💬 替代方案協商', '💬 Talk about alternatives')
+                          : tr('你的親密邀請', 'Your intimacy invitation')}
+                      </h5>
+                      {isDate && dateTheme && (
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-white border border-pink-200 text-pink-700">
+                          {dateTheme}
+                        </span>
+                      )}
+                    </div>
                     {isRoleplay && selectedScript && (
                       <p className="text-xs text-pink-600 mb-2">{tr('劇本：', 'Script: ')}{selectedScript.title}</p>
                     )}
@@ -1788,10 +1928,16 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
                         </ul>
                       </div>
                     )}
+                    {isDate && dateLocation.trim() && (
+                      <div className="mt-3 flex items-center space-x-2 text-sm text-gray-600" data-testid="date-confirm-location">
+                        <MapPin className="w-4 h-4 shrink-0" />
+                        <span>{tr('約會地點：', 'Location: ')}{dateLocation.trim()}</span>
+                      </div>
+                    )}
                     {!isNegotiation && requestType === 'scheduled' && scheduledTime && (
-                      <div className="mt-3 flex items-center space-x-2 text-sm text-gray-600">
-                        <Clock className="w-4 h-4" />
-                        <span>{tr('預約時間：', 'Scheduled time: ')}{formatDateTime(localInputToIsoInTz(scheduledTime, tz), tz, { alwaysShowTz: true })}</span>
+                      <div className="mt-2 flex items-center space-x-2 text-sm text-gray-600">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>{isDate ? tr('約會時間：', 'Date & time: ') : tr('預約時間：', 'Scheduled time: ')}{formatDateTime(localInputToIsoInTz(scheduledTime, tz), tz, { alwaysShowTz: true })}</span>
                       </div>
                     )}
                   </div>
@@ -1816,7 +1962,19 @@ const IntimacyRequestForm: React.FC<IntimacyRequestFormProps> = ({
                   ) : (
                     <Send className="w-4 h-4" />
                   )}
-                  <span>{loading ? tr('發送中...', 'Sending...') : selectedCategory === 'compliment' ? tr('發送讚美', 'Send compliment') : selectedCategory === 'reconciliation' ? tr('發送和解', 'Send make-up message') : isNegotiation ? tr('邀請對方一起討論', 'Invite them to talk') : tr('發送邀請', 'Send invitation')}</span>
+                  <span>
+                    {loading
+                      ? tr('發送中...', 'Sending...')
+                      : isDate
+                      ? tr('發送約會邀請', 'Send date invitation')
+                      : selectedCategory === 'compliment'
+                      ? tr('發送讚美', 'Send compliment')
+                      : selectedCategory === 'reconciliation'
+                      ? tr('發送和解', 'Send make-up message')
+                      : isNegotiation
+                      ? tr('邀請對方一起討論', 'Invite them to talk')
+                      : tr('發送邀請', 'Send invitation')}
+                  </span>
                 </button>
               </div>
             </div>
