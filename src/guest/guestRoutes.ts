@@ -887,7 +887,28 @@ export const ROUTES: GuestRoute[] = [
 
   // ── 親密邀請 intimacy requests ─────────────────────────────────────────────
   { method: 'get', re: P('/intimacy-requests'), handler: ({ db }) => ok({ requests: t(db, 'intimacy_requests'), intimacy_requests: t(db, 'intimacy_requests') }) },
-  { method: 'get', re: P('/intimacy-requests/stats'), handler: ({ db }) => ok({ stats: { total: t(db, 'intimacy_requests').length, accepted: 1, declined: 0, pending: 0 } }) },
+  { method: 'get', re: P('/intimacy-requests/stats'), handler: ({ db }) => {
+    const reqs = t(db, 'intimacy_requests').filter((r) => r.recipient_id === ME && r.request_type !== 'negotiation');
+    const nowMs = Date.now();
+    const countWindow = (days: number) => {
+      const cutoff = nowMs - days * 86_400_000;
+      let accepted = 0;
+      let rejected = 0;
+      let unanswered = 0;
+      for (const r of reqs) {
+        const ts = Date.parse(str(r.responded_at || r.created_at));
+        if (!Number.isFinite(ts) || ts < cutoff) continue;
+        if (r.status === 'accepted') accepted += 1;
+        else if (r.status === 'rejected' || r.status === 'declined') rejected += 1;
+        else if (r.status === 'pending') unanswered += 1;
+      }
+      return { accepted, rejected, unanswered };
+    };
+    return ok({
+      statistics: { week: countWindow(7), month: countWindow(30) },
+      nudge: { shouldNudge: false, reason: null, message: null },
+    });
+  } },
   { method: 'post', re: P('/intimacy-requests/nudge-suggestions'), handler: () => ok({ suggestions: [
     { tone: 'gentle', text: tr('最近好像都好忙，今晚一起早點休息、抱一下好嗎？', 'We\'ve been so busy lately — early night and a cuddle tonight?') },
     { tone: 'playful', text: tr('有人好像很久沒被我抱抱了，要不要來領取？', 'Someone hasn\'t been hugged in a while. Come claim it?') },

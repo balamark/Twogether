@@ -3066,6 +3066,7 @@ const LoveTimeApp = () => {
         <IntimacyRequestsHistory
           authState={authState}
           partnerNickname={nicknames.partner2}
+          intimateRecords={intimateRecords}
           onViewScript={(title) => {
             setPendingScriptTitle(title);
             setCurrentView('roleplay');
@@ -3556,14 +3557,14 @@ const LoveTimeApp = () => {
         {/* Release line — version / environment / build time / commit hash,
             baked in by vite.config.ts `define` so every deployed commit
             shows its own build metadata. */}
-        <footer className="max-w-6xl mx-auto mt-10 pb-4 text-center safe-pb">
+        <footer className="max-w-6xl mx-auto mt-6 pb-3 text-center safe-pb">
           {/* Public support page (no login) — the URL App Store / overseas
               visitors land on. Opens in the visitor's current language. */}
-          <p className="font-body text-xs mb-1.5">
+          <p className="font-body text-[11px] text-petal-muted mb-1">
             <a
               href={`/support?lang=${locale}`}
               data-testid="footer-support-link"
-              className="text-pink-600 hover:text-pink-700 underline underline-offset-2"
+              className="text-petal-muted hover:text-petal-ink-soft hover:underline underline-offset-2 transition-colors"
             >
               {t('footer.support')}
             </a>
@@ -3571,12 +3572,12 @@ const LoveTimeApp = () => {
             <a
               href={`/privacy?lang=${locale}`}
               data-testid="footer-privacy-link"
-              className="text-pink-600 hover:text-pink-700 underline underline-offset-2"
+              className="text-petal-muted hover:text-petal-ink-soft hover:underline underline-offset-2 transition-colors"
             >
               {t('footer.privacy')}
             </a>
           </p>
-          <p className="font-body text-[11px] text-petal-muted/80" data-testid="build-info">
+          <p className="font-body text-[10px] text-petal-muted opacity-65" data-testid="build-info">
             v{__APP_VERSION__} | {import.meta.env.MODE} |{' '}
             {new Date(__BUILD_TIME__).toLocaleString(dateLocale())} | {__COMMIT_HASH__}
           </p>
