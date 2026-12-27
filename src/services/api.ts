@@ -1342,6 +1342,95 @@ export interface DedicatedSpaceTopic {
   status: TherapyTopicSelectionStatus | null;
   notes: string | null;
 }
+export interface SupportingConversation {
+  eventId: string;
+  eventTitle: string;
+  context: string;
+  addedAt: string | null;
+}
+
+export interface ParticipantAttribution {
+  who: string;
+  userId?: string;
+  note?: string;
+}
+
+export type CounselingIssueStatus = 'suggested' | 'confirmed' | 'dismissed';
+
+export interface CounselingIssue {
+  id: string;
+  coupleId: string;
+  sourceEventId: string | null;
+  sourceEventTitle: string;
+  sourceEventCreatedAt: string | null;
+  title: string;
+  description: string;
+  context: string;
+  underlyingNeeds: string[];
+  participantAttributions: ParticipantAttribution[];
+  status: CounselingIssueStatus;
+  duplicateOfIssueId: string | null;
+  duplicateOf: {
+    id: string;
+    title: string;
+    description: string;
+    sourceEventId: string | null;
+    sourceEventTitle: string;
+  } | null;
+  supportingEventIds: string[];
+  supportingConversations: SupportingConversation[];
+  confirmedBy: string | null;
+  addedToSummaryAt: string | null;
+  dismissedBy: string | null;
+  dismissedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RecurringPatternConfidence = 'emerging' | 'recurring' | 'strong';
+export type RecurringPatternStatus = 'suggested' | 'confirmed' | 'dismissed';
+export type RecurringPatternType = 'recurring_need' | 'conflict_pattern' | 'relationship_theme' | 'emerging_pattern';
+
+export interface RecurringPattern {
+  id: string;
+  coupleId: string;
+  title: string;
+  description: string;
+  patternType: RecurringPatternType;
+  category: string;
+  linkedIssueIds: string[];
+  linkedEventIds: string[];
+  linkedIssues: Array<{
+    id: string;
+    title: string;
+    sourceEventId: string | null;
+    sourceEventTitle: string;
+    status: CounselingIssueStatus;
+  }>;
+  linkedConversations: Array<{
+    eventId: string;
+    title: string;
+    createdAt: string | null;
+  }>;
+  frequency: number;
+  confidence: RecurringPatternConfidence;
+  status: RecurringPatternStatus;
+  expressedBy: ParticipantAttribution[];
+  firstObservedAt: string;
+  lastObservedAt: string;
+  confirmedBy: string | null;
+  addedToSummaryAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CounselingSummaryItems {
+  confirmedIssues: CounselingIssue[];
+  pendingSuggestions: CounselingIssue[];
+  patterns: RecurringPattern[];
+  thresholds: { emergingMin: number; recurringMin: number };
+}
+
 export interface DedicatedSpace {
   role: 'couple' | 'therapist';
   therapist: { displayName: string; title: string | null; photoUrl: string | null };
@@ -1352,6 +1441,8 @@ export interface DedicatedSpace {
   sessionCount: number;
   topics: DedicatedSpaceTopic[];
   summaries: TherapySummaryHistoryEntry[];
+  counselingIssues?: CounselingIssue[];
+  recurringPatterns?: RecurringPattern[];
 }
 
 export interface CreateEventInput {
@@ -5720,6 +5811,154 @@ class ApiService {
     } catch (error: unknown) {
       console.error('Failed to fetch therapy summary history:', error);
       return [];
+    }
+  }
+
+  // --- Counseling Issues (Level 1) & Recurring Patterns (Level 2) -----------
+
+  async getEventIssues(eventId: string): Promise<{ extractionStatus: string | null; extractedAt?: string | null; issues: CounselingIssue[] }> {
+    try {
+      const response = await apiClient.get(`/events/${eventId}/issues`, { timeout: AI_TIMEOUT });
+      const d = response.data ?? {};
+      return {
+        extractionStatus: (d.extractionStatus as string | null) ?? null,
+        extractedAt: (d.extractedAt as string | null) ?? null,
+        issues: (d.issues as CounselingIssue[]) ?? [],
+      };
+    } catch (error: unknown) {
+      console.error('Failed to fetch event issues:', error);
+      this.throwApiError(error, tr('無法取得建議議題，請稍後再試', 'Couldn\'t load suggested topics. Please try again in a moment.'));
+    }
+  }
+
+  async retryEventIssueExtraction(eventId: string): Promise<{ extractionStatus: string | null; issues: CounselingIssue[] }> {
+    try {
+      const response = await apiClient.post(`/events/${eventId}/issues/extract`, {}, { timeout: AI_TIMEOUT });
+      const d = response.data ?? {};
+      return {
+        extractionStatus: (d.extractionStatus as string | null) ?? null,
+        issues: (d.issues as CounselingIssue[]) ?? [],
+      };
+    } catch (error: unknown) {
+      console.error('Failed to retry event issue extraction:', error);
+      this.throwApiError(error, tr('暫時無法整理未解議題，請稍後再試', 'Couldn\'t extract topics right now. Please try again in a moment.'));
+    }
+  }
+
+  async getCounselingSummaryItems(): Promise<CounselingSummaryItems> {
+    try {
+      const response = await apiClient.get('/events/counseling-summary/items');
+      const d = response.data ?? {};
+      return {
+        confirmedIssues: (d.confirmedIssues as CounselingIssue[]) ?? [],
+        pendingSuggestions: (d.pendingSuggestions as CounselingIssue[]) ?? [],
+        patterns: (d.patterns as RecurringPattern[]) ?? [],
+        thresholds: (d.thresholds as { emergingMin: number; recurringMin: number }) ?? { emergingMin: 2, recurringMin: 3 },
+      };
+    } catch (error: unknown) {
+      console.error('Failed to fetch counseling summary items:', error);
+      return {
+        confirmedIssues: [],
+        pendingSuggestions: [],
+        patterns: [],
+        thresholds: { emergingMin: 2, recurringMin: 3 },
+      };
+    }
+  }
+
+  async editCounselingIssue(
+    issueId: string,
+    payload: { title?: string; description?: string; context?: string; underlyingNeeds?: string[] }
+  ): Promise<CounselingIssue> {
+    try {
+      const response = await apiClient.patch(`/events/counseling-issues/${issueId}`, payload);
+      return response.data.issue as CounselingIssue;
+    } catch (error: unknown) {
+      console.error('Failed to edit counseling issue:', error);
+      this.throwApiError(error, tr('無法更新議題，請稍後再試', 'Couldn\'t update the topic. Please try again.'));
+    }
+  }
+
+  async confirmCounselingIssue(
+    issueId: string,
+    payload?: {
+      title?: string;
+      description?: string;
+      context?: string;
+      underlyingNeeds?: string[];
+      mergeIntoIssueId?: string | null;
+    }
+  ): Promise<{ merged: boolean; issue: CounselingIssue }> {
+    try {
+      const response = await apiClient.post(`/events/counseling-issues/${issueId}/confirm`, payload ?? {}, { timeout: AI_TIMEOUT });
+      return {
+        merged: response.data?.merged === true,
+        issue: response.data.issue as CounselingIssue,
+      };
+    } catch (error: unknown) {
+      console.error('Failed to confirm counseling issue:', error);
+      this.throwApiError(error, tr('無法加入諮商摘要，請稍後再試', 'Couldn\'t add to Counseling Summary. Please try again.'));
+    }
+  }
+
+  async dismissCounselingIssue(issueId: string): Promise<CounselingIssue> {
+    try {
+      const response = await apiClient.post(`/events/counseling-issues/${issueId}/dismiss`);
+      return response.data.issue as CounselingIssue;
+    } catch (error: unknown) {
+      console.error('Failed to dismiss counseling issue:', error);
+      this.throwApiError(error, tr('無法略過這個議題，請稍後再試', 'Couldn\'t dismiss this topic. Please try again.'));
+    }
+  }
+
+  async analyzeRecurringPatterns(): Promise<{ updated: number; created: number; patterns: RecurringPattern[] }> {
+    try {
+      const response = await apiClient.post('/events/recurring-patterns/analyze', {}, { timeout: AI_TIMEOUT });
+      const d = response.data ?? {};
+      return {
+        updated: Number(d.updated ?? 0),
+        created: Number(d.created ?? 0),
+        patterns: (d.patterns as RecurringPattern[]) ?? [],
+      };
+    } catch (error: unknown) {
+      console.error('Failed to analyze recurring patterns:', error);
+      this.throwApiError(error, tr('暫時無法更新反覆主題，請稍後再試', 'Couldn\'t refresh recurring themes right now.'));
+    }
+  }
+
+  async editRecurringPattern(
+    patternId: string,
+    payload: { title?: string; description?: string; category?: string }
+  ): Promise<RecurringPattern> {
+    try {
+      const response = await apiClient.patch(`/events/recurring-patterns/${patternId}`, payload);
+      return response.data.pattern as RecurringPattern;
+    } catch (error: unknown) {
+      console.error('Failed to edit recurring pattern:', error);
+      this.throwApiError(error, tr('無法更新反覆主題，請稍後再試', 'Couldn\'t update this recurring theme. Please try again.'));
+    }
+  }
+
+  async confirmRecurringPattern(
+    patternId: string,
+    payload?: { title?: string; description?: string; category?: string }
+  ): Promise<RecurringPattern> {
+    try {
+      const response = await apiClient.post(`/events/recurring-patterns/${patternId}/confirm`, payload ?? {});
+      return response.data.pattern as RecurringPattern;
+    } catch (error: unknown) {
+      console.error('Failed to confirm recurring pattern:', error);
+      this.throwApiError(error, tr('無法加入諮商摘要，請稍後再試', 'Couldn\'t add this theme to Counseling Summary. Please try again.'));
+    }
+  }
+
+  async dismissRecurringPattern(patternId: string): Promise<RecurringPattern> {
+    try {
+      const response = await apiClient.post(`/events/recurring-patterns/${patternId}/dismiss`);
+      return response.data.pattern as RecurringPattern;
+    } catch (error: unknown) {
+      console.error('Failed to dismiss recurring pattern:', error);
+      this.throwApiError(error, tr('無法略過這個反覆主題，請稍後再試', 'Couldn\'t dismiss this recurring theme. Please try again.'));
     }
   }
 

@@ -49,6 +49,8 @@ interface TherapistsViewProps {
   // The specific couple to auto-open when clientsFocusToken fires; null → open
   // the most-recent client as a fallback.
   clientsFocusCoupleId?: string | null;
+  // Jump straight to a source conversation (EventDetail) from Counseling Summary items.
+  onOpenEvent?: (eventId: string) => void;
 }
 
 const LANGUAGE_LABEL: Record<string, string> = {
@@ -77,7 +79,7 @@ const PUBLIC_STATUS_LABEL: Record<ConsultationPublicStatus, string> = {
   withdrawn: tr('已取消公開', 'Unpublished'),
 };
 
-const TherapistsView: React.FC<TherapistsViewProps> = ({ authState, showNotification, mode = 'user', clientsFocusToken = 0, clientsFocusCoupleId = null }) => {
+const TherapistsView: React.FC<TherapistsViewProps> = ({ authState, showNotification, mode = 'user', clientsFocusToken = 0, clientsFocusCoupleId = null, onOpenEvent }) => {
   const isCounselorMode = mode === 'counselor';
   const [therapists, setTherapists] = useState<Therapist[]>([]);
   const [loading, setLoading] = useState(true);
@@ -211,6 +213,7 @@ const TherapistsView: React.FC<TherapistsViewProps> = ({ authState, showNotifica
           <TherapySummaryCard
             authState={{ isAuthenticated: authState.isAuthenticated, partnerConnected: authState.partnerConnected }}
             showNotification={showNotification}
+            onOpenEvent={onOpenEvent}
           />
 
           {/* 話題建議 — proactively suggests topics for the NEXT session. */}

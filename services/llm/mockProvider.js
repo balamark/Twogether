@@ -984,6 +984,295 @@ async function generateGuestPartnerReply({ recentMessages } = {}) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Deterministic Conversation Issue Extraction & Recurring Pattern Analysis
+// ---------------------------------------------------------------------------
+// Drives local dev and automated tests with realistic, edge-case-faithful
+// behavior without spending live LLM tokens.
+
+const MOCK_THEME_CLUSTERS = [
+  {
+    key: 'decision_heard',
+    category: 'communication',
+    patternType: 'recurring_need',
+    patternTitle: '在共同決定中感到被聽見與被納入討論',
+    patternDesc: '可能反映在多個生活情境中，期待在做決定前先交換想法、讓彼此的聲音被考量，值得和心理師一起探索。',
+    keywords: ['決定', '討論', '尊重', '聽見', '商量', '溝通', '主導', '忽略', '決定權', 'decision', 'heard', 'communicate', 'ignored', 'planning', 'plan', 'weekend', '週末'],
+    issueTitle: '溝通與共同決策時的期待落差',
+    issueDesc: '雙方對於在關鍵情境中如何先溝通再做決定，可能存在不同期待，值得進一步討論。',
+    needs: ['可能希望自己的想法在決定前先被聽見', '或許期待重要安排能共同參與討論'],
+  },
+  {
+    key: 'parenting',
+    category: 'parenting',
+    patternType: 'relationship_theme',
+    patternTitle: '育兒分工與教養界線的協調',
+    patternDesc: '可能反映雙方在面對孩子相關情境時，對步調與界線有不同習慣，值得與心理師討論如何找到彼此舒服的默契。',
+    keywords: ['孩子', '育兒', '公園', '教養', '界線', '小孩', 'child', 'parenting', 'playground', 'kid', 'boundaries'],
+    issueTitle: '育兒情境中的界線與處理方式差異',
+    issueDesc: '在處理與孩子相關的突發狀況時，雙方可能有不同的步調與界線設定方式，值得進一步探索。',
+    needs: ['可能期待在教養現場彼此支持與同步', '或許希望在孩子面前能有清楚且一致的共識'],
+  },
+  {
+    key: 'household',
+    category: 'household',
+    patternType: 'conflict_pattern',
+    patternTitle: '家務分工與互相承擔的公平感',
+    patternDesc: '可能反映雙方對日常責任分配的期待尚未對齊，容易在忙碌時累積委屈，值得帶去諮商梳理。',
+    keywords: ['家務', '分工', '整理', '洗碗', '打掃', '責任', 'household', 'chores', 'responsibilities', 'fair'],
+    issueTitle: '日常家務與責任分配的默契建立',
+    issueDesc: '對於日常責任的分工與溝通方式，雙方可能仍有未說清楚的期待，值得一起討論。',
+    needs: ['可能希望彼此的付出能被看見與體諒', '或許期待責任分配能經由雙方同意而非默認'],
+  },
+  {
+    key: 'emotional_connection',
+    category: 'emotional_connection',
+    patternType: 'recurring_need',
+    patternTitle: '衝突當下的情緒接住與安全感',
+    patternDesc: '可能反映在意見分歧時，一方或雙方容易感到焦慮或不被理解，值得探索如何先穩定情緒再談事情。',
+    keywords: ['安全感', '忽略', '孤單', '冷戰', '敷衍', '沒回', '情緒', '焦慮', '委屈', 'feeling', 'emotional', 'anxious', 'validation', 'respect'],
+    issueTitle: '分歧時感到被理解與情緒被接住',
+    issueDesc: '在意見不合的當下，如何讓彼此先感受到被理解與尊重，可能還有值得繼續釐清的地方。',
+    needs: ['可能希望在討論問題前，感受先被看見', '或許在張力升高時需要更多安全感'],
+  },
+];
+
+function matchClusters(text) {
+  const lower = (text || '').toLowerCase();
+  return MOCK_THEME_CLUSTERS.filter((c) => c.keywords.some((kw) => lower.includes(kw.toLowerCase())));
+}
+
+function tokenizeForOverlap(text) {
+  const clean = (text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const tokens = new Set();
+  for (const part of clean.split(/\s+/)) {
+    if (part.length >= 2) tokens.add(part);
+    // Also add 2-char CJK bigrams for Chinese overlap detection
+    if (/[\u4e00-\u9fff]/.test(part)) {
+      for (let i = 0; i < part.length - 1; i += 1) {
+        tokens.add(part.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function findPossibleDuplicate(candidateTitle, candidateText, existingIssues) {
+  const existing = Array.isArray(existingIssues) ? existingIssues : [];
+  if (!existing.length) return null;
+  const candClusters = new Set(matchClusters(`${candidateTitle} ${candidateText}`).map((c) => c.key));
+  const candTokens = tokenizeForOverlap(candidateTitle);
+  for (const iss of existing) {
+    const existTokens = tokenizeForOverlap(iss.title);
+    let shared = 0;
+    for (const t of candTokens) {
+      if (existTokens.has(t)) shared += 1;
+    }
+    const overlapRatio = candTokens.size > 0 ? shared / Math.min(candTokens.size, existTokens.size || 1) : 0;
+    if (overlapRatio >= 0.45) return iss.id;
+    const existClusters = matchClusters(`${iss.title} ${iss.description || ''}`).map((c) => c.key);
+    if (existClusters.some((k) => candClusters.has(k)) && overlapRatio >= 0.2) return iss.id;
+  }
+  return null;
+}
+
+async function extractConversationIssues({ event, messages, closure, existingIssues, oneSided }) {
+  const startedAt = Date.now();
+  const msgs = Array.isArray(messages) ? messages : [];
+  const humanMsgs = msgs.filter((m) => !m.isAi);
+  const fullText = [
+    event?.title || '',
+    event?.summary || '',
+    ...(Array.isArray(event?.tags) ? event.tags : []),
+    ...(Array.isArray(event?.emotions) ? event.emotions : []),
+    ...humanMsgs.map((m) => m.content || ''),
+  ].join(' ');
+
+  // Edge Case 5: short conversation with insufficient context → return empty array.
+  const combinedHumanChars = humanMsgs.reduce((acc, m) => acc + String(m.content || '').trim().length, 0);
+  if (humanMsgs.length < 2 && combinedHumanChars < 30 && String(event?.summary || '').trim().length < 20) {
+    return {
+      suggested_issues: [],
+      _meta: {
+        provider: 'mock',
+        model: 'mock',
+        durationMs: Date.now() - startedAt,
+        usage: { inputTokens: 0, outputTokens: 0, cacheCreateTokens: 0, cacheReadTokens: 0 },
+        costUsd: 0,
+        assembledPrompt: '[mock] short conversation → 0 issues',
+      },
+    };
+  }
+
+  // Edge Case 2: clearly resolved conversation with explicit mutual agreement and no remaining tension.
+  const resolvedSignals = /(已經完全說開|完全達成共識|沒事了謝謝你|都解決了|already fully resolved|completely resolved|all good now)/i;
+  const unresolvedSignals = /(還是覺得|還沒解決|不同意|沒辦法接受|不公平|沒問我|不聽|每次都|still feel|unresolved|disagree|not heard|ignored|\?|？)/i;
+  if (
+    resolvedSignals.test(fullText) &&
+    !unresolvedSignals.test(fullText) &&
+    closure?.shared_decision_status !== 'change_requested'
+  ) {
+    return {
+      suggested_issues: [],
+      _meta: {
+        provider: 'mock',
+        model: 'mock',
+        durationMs: Date.now() - startedAt,
+        usage: { inputTokens: 0, outputTokens: 0, cacheCreateTokens: 0, cacheReadTokens: 0 },
+        costUsd: 0,
+        assembledPrompt: '[mock] resolved conversation → 0 issues',
+      },
+    };
+  }
+
+  const matched = matchClusters(fullText);
+  const speakers = [...new Set(humanMsgs.map((m) => m.senderName).filter(Boolean))];
+  const oneSidedNote = oneSided
+    ? `這段對話目前僅有${speakers[0] || '一方'}表達觀點，另一方的想法尚未充分呈現，以下僅整理已觀察到的關切點。`
+    : `這段圍繞「${(event?.title || '本次討論').toString().trim()}」的對話中，雙方表達了不同期待，仍有值得進一步釐清的空間。`;
+
+  const attributions = speakers.slice(0, 2).map((who) => ({
+    who,
+    note: oneSided
+      ? '在對話中表達了對此情境的在意與期待（另一方視角尚待補充）'
+      : '在對話中分享了對此情境的感受與期待',
+  }));
+
+  const issues = [];
+  if (matched.length > 0) {
+    for (const c of matched.slice(0, 3)) {
+      const dupId = findPossibleDuplicate(c.issueTitle, `${c.issueDesc} ${fullText}`, existingIssues);
+      issues.push({
+        title: c.issueTitle,
+        description: c.issueDesc,
+        context: oneSidedNote,
+        underlying_needs: c.needs,
+        participant_attributions: attributions,
+        possible_duplicate_of_id: dupId,
+      });
+    }
+  } else {
+    const baseTitle = (event?.title || '日常相處').toString().trim().slice(0, 30);
+    const fallbackTitle = `關於「${baseTitle}」的期待與溝通方式`;
+    const dupId = findPossibleDuplicate(fallbackTitle, fullText, existingIssues);
+    issues.push({
+      title: fallbackTitle,
+      description: '雙方在這次情境中可能仍有未充分對齊的期待，或許值得帶去諮商室進一步釐清。',
+      context: oneSidedNote,
+      underlying_needs: ['可能希望彼此的考量都能被充分聽見', '或許期待找到雙方都舒服的處理方式'],
+      participant_attributions: attributions,
+      possible_duplicate_of_id: dupId,
+    });
+  }
+
+  return {
+    suggested_issues: issues,
+    _meta: {
+      provider: 'mock',
+      model: 'mock',
+      durationMs: Date.now() - startedAt,
+      usage: { inputTokens: 0, outputTokens: 0, cacheCreateTokens: 0, cacheReadTokens: 0 },
+      costUsd: 0,
+      assembledPrompt: `[mock] issue extraction for event ${event?.id || 'unknown'} (${issues.length} issues)`,
+    },
+  };
+}
+
+async function analyzeRecurringPatternsIncremental({
+  newIssue,
+  confirmedIssues,
+  existingPatterns,
+  dismissedPatternTitles,
+}) {
+  const startedAt = Date.now();
+  const patterns = Array.isArray(existingPatterns) ? existingPatterns : [];
+  const issues = Array.isArray(confirmedIssues) ? confirmedIssues : [];
+  const dismissedSet = new Set((Array.isArray(dismissedPatternTitles) ? dismissedPatternTitles : []).map((t) => t.toLowerCase()));
+
+  const issueText = [
+    newIssue?.title || '',
+    newIssue?.description || '',
+    newIssue?.context || '',
+    ...(Array.isArray(newIssue?.underlyingNeeds) ? newIssue.underlyingNeeds : []),
+  ].join(' ');
+  const newClusters = matchClusters(issueText);
+
+  const updates = [];
+  const new_patterns = [];
+  const matchedClusterKeys = new Set();
+
+  // 1. Try matching existing non-dismissed patterns first (incremental update).
+  for (const p of patterns) {
+    const pText = `${p.title || ''} ${p.description || ''} ${p.category || ''}`;
+    const pClusters = matchClusters(pText);
+    const clusterOverlap = newClusters.some((nc) => pClusters.some((pc) => pc.key === nc.key) || nc.category === p.category);
+    const titleTokensA = tokenizeForOverlap(newIssue?.title || '');
+    const titleTokensB = tokenizeForOverlap(p.title || '');
+    let sharedTokens = 0;
+    for (const t of titleTokensA) {
+      if (titleTokensB.has(t)) sharedTokens += 1;
+    }
+    if (clusterOverlap || sharedTokens >= 2) {
+      updates.push({
+        pattern_id: p.id,
+        updated_description: null,
+        expressed_by: Array.isArray(newIssue?.participantAttributions)
+          ? newIssue.participantAttributions.map((a) => ({ who: a.who, note: a.note }))
+          : [],
+      });
+      newClusters.forEach((nc) => {
+        if (pClusters.some((pc) => pc.key === nc.key) || nc.category === p.category) {
+          matchedClusterKeys.add(nc.key);
+        }
+      });
+    }
+  }
+
+  // 2. If newIssue shares a cluster with >=1 confirmed issue from a DIFFERENT
+  //    conversation (distinct sourceEventId) and no existing pattern covers it,
+  //    propose a new pattern.
+  const otherIssues = issues.filter(
+    (iss) => iss.id !== newIssue.id && iss.sourceEventId && iss.sourceEventId !== newIssue.sourceEventId
+  );
+
+  for (const cluster of newClusters) {
+    if (matchedClusterKeys.has(cluster.key)) continue;
+    if (dismissedSet.has(cluster.patternTitle.toLowerCase())) continue;
+
+    const matchingOthers = otherIssues.filter((iss) => {
+      const txt = [iss.title, iss.description, iss.context, ...(iss.underlyingNeeds || [])].join(' ');
+      return matchClusters(txt).some((c) => c.key === cluster.key);
+    });
+
+    if (matchingOthers.length >= 1) {
+      new_patterns.push({
+        title: cluster.patternTitle,
+        description: cluster.patternDesc,
+        pattern_type: cluster.patternType,
+        category: cluster.category,
+        matched_issue_ids: [newIssue.id, ...matchingOthers.map((m) => m.id)],
+        expressed_by: Array.isArray(newIssue?.participantAttributions)
+          ? newIssue.participantAttributions.map((a) => ({ who: a.who, note: a.note }))
+          : [],
+      });
+      if (new_patterns.length >= 2) break;
+    }
+  }
+
+  return {
+    updates,
+    new_patterns,
+    _meta: {
+      provider: 'mock',
+      model: 'mock',
+      durationMs: Date.now() - startedAt,
+      usage: { inputTokens: 0, outputTokens: 0, cacheCreateTokens: 0, cacheReadTokens: 0 },
+      costUsd: 0,
+      assembledPrompt: `[mock] incremental recurring pattern analysis for issue ${newIssue?.id || 'unknown'}`,
+    },
+  };
+}
+
 module.exports = {
   generateIcebreaker,
   generateGuestPartnerReply,
@@ -1008,4 +1297,6 @@ module.exports = {
   generateClosureInsight,
   generateDeepDiveReflection,
   generateDeepDiveLetter,
+  extractConversationIssues,
+  analyzeRecurringPatternsIncremental,
 };

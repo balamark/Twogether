@@ -58,6 +58,7 @@ import PrivateCoachDrawer from './PrivateCoachDrawer';
 import ClosurePanel from './closure/ClosurePanel';
 import ClosureSummaryCard from './closure/ClosureSummaryCard';
 import EventShareMenu from './EventShareMenu';
+import SuggestedIssuesPanel from './SuggestedIssuesPanel';
 import { tr } from '../i18n/tr';
 
 interface NotificationInput {
@@ -1744,6 +1745,10 @@ export default function EventDetail({ eventId, currentUserId, companionId, myNic
               onRetryInsight={handleRetryInsight}
             />
           )}
+          <SuggestedIssuesPanel
+            eventId={eventId}
+            showNotification={showNotification}
+          />
           {therapyNote ? (
             <TherapyNoteCard note={therapyNote} />
           ) : (

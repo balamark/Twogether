@@ -32,6 +32,7 @@ const { notify } = require('../lib/eventNotify');
 // 一起收尾. The closure router deliberately does NOT require this file back, so
 // this single direction stays cycle-free.
 const { enterClosing, sweepOverdueClosures } = require('./event-closure');
+const counselingIssuesService = require('../services/counselingIssuesService');
 
 const router = express.Router();
 
@@ -1357,6 +1358,250 @@ async function getLatestTherapyTopicsForCouple(coupleId) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Automatic Issue Extraction (Level 1) & Recurring Needs Analysis (Level 2)
+// ---------------------------------------------------------------------------
+// Mounted BEFORE `/:id` so static paths never collide with the UUID param route.
+
+// GET /api/events/counseling-summary/items — returns the couple's confirmed
+// Level 1 unresolved issues (with source conversation links) and Level 2
+// suggested/confirmed recurring themes for the Counseling Summary UI.
+router.get('/counseling-summary/items', async (req, res) => {
+  try {
+    const couple = await getCoupleForUser(req.user.id);
+    if (!couple) {
+      return res.json({
+        success: true,
+        confirmedIssues: [],
+        pendingSuggestions: [],
+        patterns: [],
+        thresholds: counselingIssuesService.getPatternThresholds(),
+      });
+    }
+    const data = await counselingIssuesService.listCounselingSummaryItems(couple.couple_id);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    logError('Load counseling summary items failed', { err: err.message, stack: err.stack });
+    res.status(500).json({ success: false, message: '無法載入諮商摘要議題，請稍後再試' });
+  }
+});
+
+// PATCH /api/events/counseling-issues/:issueId — edit a suggested or confirmed issue.
+router.patch(
+  '/counseling-issues/:issueId',
+  [
+    param('issueId').isUUID(),
+    body('title').optional().isString().trim().isLength({ min: 1, max: 160 }),
+    body('description').optional().isString().isLength({ max: 1000 }),
+    body('context').optional().isString().isLength({ max: 1000 }),
+    body('underlyingNeeds').optional().isArray({ max: 4 }),
+  ],
+  async (req, res) => {
+    if (sendValidationError(req, res)) return;
+    try {
+      const couple = await getCoupleForUser(req.user.id);
+      if (!couple) return res.status(404).json({ success: false, message: '尚未配對伴侶' });
+
+      const updated = await counselingIssuesService.editIssue(
+        req.params.issueId,
+        couple.couple_id,
+        req.user.id,
+        {
+          title: req.body.title,
+          description: req.body.description,
+          context: req.body.context,
+          underlyingNeeds: req.body.underlyingNeeds,
+        }
+      );
+      if (!updated) return res.status(404).json({ success: false, message: '找不到這個議題' });
+      res.json({ success: true, issue: updated });
+    } catch (err) {
+      const status = err.statusCode || 500;
+      logError('Edit counseling issue failed', { err: err.message, issueId: req.params.issueId });
+      res.status(status).json({ success: false, message: err.statusCode ? err.message : '無法更新議題，請稍後再試' });
+    }
+  }
+);
+
+// POST /api/events/counseling-issues/:issueId/confirm — add a suggested issue
+// to the Counseling Summary (or merge as supporting context into an existing
+// confirmed issue via mergeIntoIssueId). Automatically runs incremental Level 2
+// recurring needs analysis.
+router.post(
+  '/counseling-issues/:issueId/confirm',
+  [
+    param('issueId').isUUID(),
+    body('title').optional().isString().trim().isLength({ min: 1, max: 160 }),
+    body('description').optional().isString().isLength({ max: 1000 }),
+    body('context').optional().isString().isLength({ max: 1000 }),
+    body('underlyingNeeds').optional().isArray({ max: 4 }),
+    body('mergeIntoIssueId').optional({ nullable: true }).isUUID(),
+  ],
+  async (req, res) => {
+    if (sendValidationError(req, res)) return;
+    try {
+      const couple = await getCoupleForUser(req.user.id);
+      if (!couple) return res.status(404).json({ success: false, message: '尚未配對伴侶' });
+
+      const result = await counselingIssuesService.confirmIssue(
+        req.params.issueId,
+        couple.couple_id,
+        req.user.id,
+        {
+          title: req.body.title,
+          description: req.body.description,
+          context: req.body.context,
+          underlyingNeeds: req.body.underlyingNeeds,
+          mergeIntoIssueId: req.body.mergeIntoIssueId || null,
+        }
+      );
+      if (!result) return res.status(404).json({ success: false, message: '找不到這個議題' });
+      res.json({ success: true, ...result });
+    } catch (err) {
+      const status = err.statusCode || 500;
+      logError('Confirm counseling issue failed', { err: err.message, issueId: req.params.issueId });
+      res.status(status).json({ success: false, message: err.statusCode ? err.message : '無法加入諮商摘要，請稍後再試' });
+    }
+  }
+);
+
+// POST /api/events/counseling-issues/:issueId/dismiss — dismiss a suggested
+// (or remove a confirmed) issue; dismissed suggestions are never re-prompted.
+router.post(
+  '/counseling-issues/:issueId/dismiss',
+  [param('issueId').isUUID()],
+  async (req, res) => {
+    if (sendValidationError(req, res)) return;
+    try {
+      const couple = await getCoupleForUser(req.user.id);
+      if (!couple) return res.status(404).json({ success: false, message: '尚未配對伴侶' });
+
+      const updated = await counselingIssuesService.dismissIssue(
+        req.params.issueId,
+        couple.couple_id,
+        req.user.id
+      );
+      if (!updated) return res.status(404).json({ success: false, message: '找不到這個議題' });
+      res.json({ success: true, issue: updated });
+    } catch (err) {
+      logError('Dismiss counseling issue failed', { err: err.message, issueId: req.params.issueId });
+      res.status(500).json({ success: false, message: '無法略過這個議題，請稍後再試' });
+    }
+  }
+);
+
+// POST /api/events/recurring-patterns/analyze — incremental cross-conversation
+// analysis trigger (idempotent, returns updated Counseling Summary items).
+router.post('/recurring-patterns/analyze', async (req, res) => {
+  try {
+    const couple = await getCoupleForUser(req.user.id);
+    if (!couple) {
+      return res.json({ success: true, updated: 0, created: 0, patterns: [] });
+    }
+    const stats = await counselingIssuesService.refreshRecurringPatterns(couple.couple_id, req.user.id);
+    const data = await counselingIssuesService.listCounselingSummaryItems(couple.couple_id);
+    res.json({ success: true, ...stats, patterns: data.patterns });
+  } catch (err) {
+    logError('Analyze recurring patterns failed', { err: err.message, stack: err.stack });
+    res.status(500).json({ success: false, message: '暫時無法更新反覆主題分析，請稍後再試' });
+  }
+});
+
+// PATCH /api/events/recurring-patterns/:patternId — edit a suggested or confirmed pattern.
+router.patch(
+  '/recurring-patterns/:patternId',
+  [
+    param('patternId').isUUID(),
+    body('title').optional().isString().trim().isLength({ min: 1, max: 160 }),
+    body('description').optional().isString().isLength({ max: 1000 }),
+    body('category').optional().isString().trim().isLength({ min: 1, max: 48 }),
+  ],
+  async (req, res) => {
+    if (sendValidationError(req, res)) return;
+    try {
+      const couple = await getCoupleForUser(req.user.id);
+      if (!couple) return res.status(404).json({ success: false, message: '尚未配對伴侶' });
+
+      const pattern = await counselingIssuesService.editPattern(
+        req.params.patternId,
+        couple.couple_id,
+        req.user.id,
+        {
+          title: req.body.title,
+          description: req.body.description,
+          category: req.body.category,
+        }
+      );
+      if (!pattern) return res.status(404).json({ success: false, message: '找不到這個反覆主題' });
+      res.json({ success: true, pattern });
+    } catch (err) {
+      const status = err.statusCode || 500;
+      logError('Edit recurring pattern failed', { err: err.message, patternId: req.params.patternId });
+      res.status(status).json({ success: false, message: err.statusCode ? err.message : '無法更新反覆主題，請稍後再試' });
+    }
+  }
+);
+
+// POST /api/events/recurring-patterns/:patternId/confirm — confirm and add to Counseling Summary.
+router.post(
+  '/recurring-patterns/:patternId/confirm',
+  [
+    param('patternId').isUUID(),
+    body('title').optional().isString().trim().isLength({ min: 1, max: 160 }),
+    body('description').optional().isString().isLength({ max: 1000 }),
+    body('category').optional().isString().trim().isLength({ min: 1, max: 48 }),
+  ],
+  async (req, res) => {
+    if (sendValidationError(req, res)) return;
+    try {
+      const couple = await getCoupleForUser(req.user.id);
+      if (!couple) return res.status(404).json({ success: false, message: '尚未配對伴侶' });
+
+      const pattern = await counselingIssuesService.confirmPattern(
+        req.params.patternId,
+        couple.couple_id,
+        req.user.id,
+        {
+          title: req.body.title,
+          description: req.body.description,
+          category: req.body.category,
+        }
+      );
+      if (!pattern) return res.status(404).json({ success: false, message: '找不到這個反覆主題' });
+      res.json({ success: true, pattern });
+    } catch (err) {
+      const status = err.statusCode || 500;
+      logError('Confirm recurring pattern failed', { err: err.message, patternId: req.params.patternId });
+      res.status(status).json({ success: false, message: err.statusCode ? err.message : '無法加入諮商摘要，請稍後再試' });
+    }
+  }
+);
+
+// POST /api/events/recurring-patterns/:patternId/dismiss — dismiss a pattern
+// without deleting any of its linked issues or original conversations.
+router.post(
+  '/recurring-patterns/:patternId/dismiss',
+  [param('patternId').isUUID()],
+  async (req, res) => {
+    if (sendValidationError(req, res)) return;
+    try {
+      const couple = await getCoupleForUser(req.user.id);
+      if (!couple) return res.status(404).json({ success: false, message: '尚未配對伴侶' });
+
+      const pattern = await counselingIssuesService.dismissPattern(
+        req.params.patternId,
+        couple.couple_id,
+        req.user.id
+      );
+      if (!pattern) return res.status(404).json({ success: false, message: '找不到這個反覆主題' });
+      res.json({ success: true, pattern });
+    } catch (err) {
+      logError('Dismiss recurring pattern failed', { err: err.message, patternId: req.params.patternId });
+      res.status(500).json({ success: false, message: '無法略過這個反覆主題，請稍後再試' });
+    }
+  }
+);
+
 // List events for caller's couple
 router.get(
   '/',
@@ -2268,6 +2513,58 @@ router.get('/:id/therapy-note', [param('id').isUUID()], async (req, res) => {
   }
 });
 
+// GET /api/events/:id/issues — returns extracted Level 1 unresolved issues for
+// a completed conversation. Never interrupts an active conversation: if the
+// event is not yet completed ('resolved'), returns empty list with status 'pending'.
+// If the event IS completed and extraction hasn't run yet (e.g. legacy resolved
+// event), runs automatic extraction once without charging user AI quota.
+router.get('/:id/issues', [param('id').isUUID()], async (req, res) => {
+  if (sendValidationError(req, res)) return;
+  try {
+    const access = await assertEventAccess(req.params.id, req.user.id);
+    if (!access) return res.status(404).json({ success: false, message: '找不到對話或沒有權限' });
+    if (access.event.is_private) {
+      return res.json({ success: true, extractionStatus: 'skipped', issues: [] });
+    }
+    if (access.event.status !== 'resolved') {
+      return res.json({ success: true, extractionStatus: 'pending', issues: [] });
+    }
+
+    if (!access.event.issue_extraction_status) {
+      await counselingIssuesService.extractIssuesForEvent(req.params.id, req.user.id);
+    }
+
+    const data = await counselingIssuesService.listIssuesForEvent(req.params.id, access.coupleId);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    logError('Get event issues failed', { err: err.message, stack: err.stack, eventId: req.params.id });
+    res.status(500).json({ success: false, message: '無法取得建議議題，請稍後再試' });
+  }
+});
+
+// POST /api/events/:id/issues/extract — manual retry when automatic extraction
+// failed (or user wants to re-check after reopening & completing again).
+router.post('/:id/issues/extract', [param('id').isUUID()], async (req, res) => {
+  if (sendValidationError(req, res)) return;
+  try {
+    const access = await assertEventAccess(req.params.id, req.user.id);
+    if (!access) return res.status(404).json({ success: false, message: '找不到對話或沒有權限' });
+    if (access.event.is_private) {
+      return res.status(400).json({ success: false, message: '私人對話不提供諮商議題整理' });
+    }
+    if (access.event.status !== 'resolved') {
+      return res.status(400).json({ success: false, message: '請先完成這段對話，系統才會自動整理未解議題' });
+    }
+
+    const result = await counselingIssuesService.extractIssuesForEvent(req.params.id, req.user.id, { force: true });
+    const data = await counselingIssuesService.listIssuesForEvent(req.params.id, access.coupleId);
+    res.json({ success: true, extractionStatus: result.status, ...data });
+  } catch (err) {
+    logError('Retry event issue extraction failed', { err: err.message, stack: err.stack, eventId: req.params.id });
+    res.status(500).json({ success: false, message: '暫時無法整理未解議題，請稍後再試' });
+  }
+});
+
 // Mark an inbound message as read
 router.put(
   '/:id/messages/:msgId/read',
@@ -2504,6 +2801,8 @@ router.post('/:id/reopen', [param('id').isUUID()], async (req, res) => {
                resolve_requested_by = NULL,
                resolve_requested_at = NULL,
                therapy_note = NULL,
+               issue_extraction_status = NULL,
+               issue_extraction_hash = NULL,
                updated_at = NOW()
          WHERE id = $1 RETURNING *`,
         [req.params.id]

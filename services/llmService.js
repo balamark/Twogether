@@ -39,5 +39,7 @@ module.exports = {
   generateDeepDiveReflection: provider.generateDeepDiveReflection,
   generateDeepDiveLetter: provider.generateDeepDiveLetter,
   analyzeDraft: provider.analyzeDraft,
+  extractConversationIssues: provider.extractConversationIssues,
+  analyzeRecurringPatternsIncremental: provider.analyzeRecurringPatternsIncremental,
   providerName: PROVIDER_NAME,
 };

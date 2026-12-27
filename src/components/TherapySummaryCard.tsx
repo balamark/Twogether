@@ -10,15 +10,23 @@ import {
   ChevronDown,
   Clock,
 } from 'lucide-react';
-import { apiService, type TherapySummary, type TherapySummaryHistoryEntry } from '../services/api';
+import {
+  apiService,
+  type TherapySummary,
+  type TherapySummaryHistoryEntry,
+  type CounselingIssue,
+  type RecurringPattern,
+} from '../services/api';
 import type { Notification } from './ErrorNotification';
 import TherapySummaryDetail from './TherapySummaryDetail';
+import CounselingIssuesSection from './CounselingIssuesSection';
 import { summaryToText } from '../utils/therapySummary';
 import { tr } from '../i18n/tr';
 
 interface Props {
   authState: { isAuthenticated: boolean; partnerConnected: boolean };
   showNotification: (n: Omit<Notification, 'id'>) => void;
+  onOpenEvent?: (eventId: string) => void;
 }
 
 const PERIODS: { days: number; label: string }[] = [
@@ -34,7 +42,7 @@ function formatHistoryDate(iso: string): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-const TherapySummaryCard: React.FC<Props> = ({ authState, showNotification }) => {
+const TherapySummaryCard: React.FC<Props> = ({ authState, showNotification, onOpenEvent }) => {
   const [days, setDays] = useState(14);
   const [loading, setLoading] = useState(false);
   const [summary, setSummary] = useState<TherapySummary | null>(null);
@@ -51,6 +59,11 @@ const TherapySummaryCard: React.FC<Props> = ({ authState, showNotification }) =>
   const [viewingId, setViewingId] = useState<string | null>(null);
   const [viewingDate, setViewingDate] = useState<string | null>(null);
 
+  // Accumulated Level 1 unresolved issues & Level 2 recurring themes.
+  const [confirmedIssues, setConfirmedIssues] = useState<CounselingIssue[]>([]);
+  const [pendingSuggestions, setPendingSuggestions] = useState<CounselingIssue[]>([]);
+  const [patterns, setPatterns] = useState<RecurringPattern[]>([]);
+
   const loadHistory = useCallback(async () => {
     if (!authState.isAuthenticated) return;
     try {
@@ -61,9 +74,22 @@ const TherapySummaryCard: React.FC<Props> = ({ authState, showNotification }) =>
     }
   }, [authState.isAuthenticated]);
 
+  const loadCounselingItems = useCallback(async () => {
+    if (!authState.isAuthenticated) return;
+    try {
+      const items = await apiService.getCounselingSummaryItems();
+      setConfirmedIssues(items.confirmedIssues);
+      setPendingSuggestions(items.pendingSuggestions);
+      setPatterns(items.patterns);
+    } catch {
+      // Non-fatal: keep existing summary usable even if items fetch fails.
+    }
+  }, [authState.isAuthenticated]);
+
   useEffect(() => {
     loadHistory();
-  }, [loadHistory]);
+    loadCounselingItems();
+  }, [loadHistory, loadCounselingItems]);
 
   // Re-open a past summary from the cache — no AI credit, no server round-trip
   // to regenerate. This is the core of the feature: same digest, zero tokens.
@@ -118,7 +144,12 @@ const TherapySummaryCard: React.FC<Props> = ({ authState, showNotification }) =>
   const copy = async () => {
     if (!summary) return;
     try {
-      await navigator.clipboard.writeText(summaryToText(summary, periodLabel));
+      await navigator.clipboard.writeText(
+        summaryToText(summary, periodLabel, {
+          confirmedIssues,
+          confirmedPatterns: patterns.filter((p) => p.status === 'confirmed'),
+        })
+      );
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -258,6 +289,16 @@ const TherapySummaryCard: React.FC<Props> = ({ authState, showNotification }) =>
           <TherapySummaryDetail summary={summary} />
         </div>
       )}
+
+      {/* Level 1 confirmed unresolved issues & Level 2 cross-conversation recurring themes */}
+      <CounselingIssuesSection
+        confirmedIssues={confirmedIssues}
+        pendingSuggestions={pendingSuggestions}
+        patterns={patterns}
+        onRefresh={loadCounselingItems}
+        onOpenEvent={onOpenEvent}
+        showNotification={showNotification}
+      />
     </div>
   );
 };
