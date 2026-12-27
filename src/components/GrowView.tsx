@@ -1,17 +1,31 @@
-import React from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { TrendingUp, BookOpen, BookMarked, ChevronRight } from 'lucide-react';
 import { AchievementsView } from './AchievementsView';
 import EventAnalytics from './EventAnalytics';
 import SoloModeGate from './SoloModeGate';
 import InfoHint from './InfoHint';
-import type { AuthState } from '../App';
+import RelationshipWarmthCard from './RelationshipWarmthCard';
+import type { AuthState, IntimateRecord } from '../App';
 import { tr } from '../i18n/tr';
+import apiService, { type IntimacyRequest } from '../services/api';
+import { useCachedQuery } from '../services/queryCache';
+import { useTimezone } from '../contexts/TimezoneContext';
+import { computeRelationshipWarmth } from '../utils/intimacyHistory';
 
 interface GrowViewProps {
   authState: AuthState;
+  intimateRecords?: IntimateRecord[];
+  partnerNickname?: string;
   onInvitePartner: () => void;
   onNavigate: (view: string) => void;
+  /** Opens the intimacy request modal directly on the Date (浪漫約會) category. */
+  onPlanDate?: () => void;
+  /** Incremented whenever a new invitation is sent so warmth refreshes immediately. */
+  intimacyRefreshKey?: number;
 }
+
+const EMPTY_REQUESTS: IntimacyRequest[] = [];
+const EMPTY_RECORDS: IntimateRecord[] = [];
 
 // 真實故事 teaser — static, non-fetching (matches the other teaser cards); the
 // real StoriesView is still its own full-screen destination.
@@ -49,9 +63,51 @@ const PlaybooksTeaserCard: React.FC<{ onOpen: () => void }> = ({ onOpen }) => (
   </button>
 );
 
-// 🌱 成長 — stats/badges (AchievementsView), the AI-detected communication
-// pattern + KPIs/charts (EventAnalytics), and a teaser into 真實故事.
-const GrowView: React.FC<GrowViewProps> = ({ authState, onInvitePartner, onNavigate }) => {
+// 🌱 成長 — relationship warmth review (RelationshipWarmthCard), stats/badges
+// (AchievementsView), the AI-detected communication pattern + KPIs/charts
+// (EventAnalytics), and teasers into Playbooks & 真實故事.
+const GrowView: React.FC<GrowViewProps> = ({
+  authState,
+  intimateRecords,
+  partnerNickname,
+  onInvitePartner,
+  onNavigate,
+  onPlanDate,
+  intimacyRefreshKey = 0,
+}) => {
+  const meId = authState.user?.id || '';
+  const meNickname = authState.user?.nickname || '';
+  const tz = useTimezone();
+
+  const invitationsQuery = useCachedQuery<IntimacyRequest[]>(
+    authState.isAuthenticated && authState.partnerConnected && meId
+      ? `/intimacy-requests|grow|${meId}`
+      : null,
+    () => apiService.getIntimacyRequests(),
+  );
+
+  const refetchInvitations = invitationsQuery.refetch;
+  useEffect(() => {
+    if (intimacyRefreshKey > 0) {
+      void refetchInvitations();
+    }
+  }, [intimacyRefreshKey, refetchInvitations]);
+
+  const items = invitationsQuery.data ?? EMPTY_REQUESTS;
+  const records = intimateRecords ?? EMPTY_RECORDS;
+
+  const warmth = useMemo(
+    () =>
+      computeRelationshipWarmth({
+        items,
+        records,
+        meId,
+        meNickname,
+        tz,
+      }),
+    [items, records, meId, meNickname, tz],
+  );
+
   if (!authState.isAuthenticated) {
     return (
       <div className="max-w-2xl mx-auto p-6 text-center text-petal-ink-soft">
@@ -97,8 +153,8 @@ const GrowView: React.FC<GrowViewProps> = ({ authState, onInvitePartner, onNavig
     );
   }
 
-  // Personal first: your own numbers and the AI's observation are what make
-  // this tab worth opening; the static reading lives below its own heading.
+  // Personal first: relationship warmth, your own numbers, and the AI's
+  // observation are what make this tab worth opening; static reading lives below.
   return (
     <div className="max-w-4xl mx-auto p-4 md:p-6 space-y-6">
       <header className="flex items-center gap-2">
@@ -107,6 +163,13 @@ const GrowView: React.FC<GrowViewProps> = ({ authState, onInvitePartner, onNavig
         </h1>
         <InfoHint viewId="grow" />
       </header>
+
+      <RelationshipWarmthCard
+        warmth={warmth}
+        partnerNickname={partnerNickname}
+        onPlanDate={onPlanDate}
+        onOpenHistory={() => onNavigate('intimacy-history')}
+      />
 
       <EventAnalytics />
       <AchievementsView />

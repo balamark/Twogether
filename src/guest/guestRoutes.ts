@@ -886,14 +886,69 @@ export const ROUTES: GuestRoute[] = [
   } },
 
   // ── 親密邀請 intimacy requests ─────────────────────────────────────────────
-  { method: 'get', re: P('/intimacy-requests'), handler: ({ db }) => ok({ requests: t(db, 'intimacy_requests'), intimacy_requests: t(db, 'intimacy_requests') }) },
-  { method: 'get', re: P('/intimacy-requests/stats'), handler: ({ db }) => ok({ stats: { total: t(db, 'intimacy_requests').length, accepted: 1, declined: 0, pending: 0 } }) },
+  { method: 'get', re: P('/intimacy-requests'), handler: ({ db }) => {
+    const rows = t(db, 'intimacy_requests').map((r) => {
+      const senderId = str(r.sender_id || r.requester_id);
+      const receiverId = str(r.receiver_id || r.recipient_id);
+      return {
+        ...r,
+        sender_id: senderId,
+        receiver_id: receiverId,
+        sender_nickname: str(r.sender_nickname || r.requester_nickname),
+        receiver_nickname: str(r.receiver_nickname || r.recipient_nickname),
+        direction: r.direction || (senderId === ME ? 'sent' : 'received'),
+      };
+    });
+    return ok({ requests: rows, intimacy_requests: rows });
+  } },
+  { method: 'get', re: P('/intimacy-requests/stats'), handler: ({ db }) => {
+    const reqs = t(db, 'intimacy_requests').filter((r) => r.recipient_id === ME && r.request_type !== 'negotiation');
+    const nowMs = Date.now();
+    const countWindow = (days: number) => {
+      const cutoff = nowMs - days * 86_400_000;
+      let accepted = 0;
+      let rejected = 0;
+      let unanswered = 0;
+      for (const r of reqs) {
+        const ts = Date.parse(str(r.responded_at || r.created_at));
+        if (!Number.isFinite(ts) || ts < cutoff) continue;
+        if (r.status === 'accepted') accepted += 1;
+        else if (r.status === 'rejected' || r.status === 'declined') rejected += 1;
+        else if (r.status === 'pending') unanswered += 1;
+      }
+      return { accepted, rejected, unanswered };
+    };
+    return ok({
+      statistics: { week: countWindow(7), month: countWindow(30) },
+      nudge: { shouldNudge: false, reason: null, message: null },
+    });
+  } },
   { method: 'post', re: P('/intimacy-requests/nudge-suggestions'), handler: () => ok({ suggestions: [
     { tone: 'gentle', text: tr('最近好像都好忙，今晚一起早點休息、抱一下好嗎？', 'We\'ve been so busy lately — early night and a cuddle tonight?') },
     { tone: 'playful', text: tr('有人好像很久沒被我抱抱了，要不要來領取？', 'Someone hasn\'t been hugged in a while. Come claim it?') },
   ] }) },
   { method: 'post', re: P('/intimacy-requests'), handler: ({ db, body }) => {
-    const r = { id: gid('gir'), requester_id: ME, recipient_id: PARTNER, request_type: body.requestType ?? body.request_type ?? 'intimate', message_content: body.messageContent ?? body.message_content ?? '', status: 'pending', created_at: now(), requester_nickname: guestNickname(), recipient_nickname: guestPartnerNickname() };
+    const r = {
+      id: gid('gir'),
+      requester_id: ME,
+      recipient_id: PARTNER,
+      sender_id: ME,
+      receiver_id: PARTNER,
+      direction: 'sent',
+      request_type: body.requestType ?? body.request_type ?? 'intimate',
+      message_content: body.message ?? body.messageContent ?? body.message_content ?? '',
+      script_title: body.script_title ?? body.scriptTitle ?? null,
+      script_scenario: body.script_scenario ?? body.scriptScenario ?? null,
+      scheduled_time: body.scheduled_time ?? body.scheduledTime ?? null,
+      date_location: body.date_location ?? body.dateLocation ?? null,
+      date_theme: body.date_theme ?? body.dateTheme ?? null,
+      status: 'pending',
+      created_at: now(),
+      requester_nickname: guestNickname(),
+      recipient_nickname: guestPartnerNickname(),
+      sender_nickname: guestNickname(),
+      receiver_nickname: guestPartnerNickname(),
+    };
     t(db, 'intimacy_requests').unshift(r);
     return ok({ request: r, intimacy_request: r });
   } },

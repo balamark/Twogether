@@ -180,7 +180,7 @@ router.post('/', [
     .isLength({ max: 1000 })
     .withMessage('訊息不能超過1000個字符'),
   body('request_type')
-    .isIn(['general', 'romantic', 'playful', 'surprise', 'compliment', 'intimate', 'reconciliation', 'guidance', 'negotiation'])
+    .isIn(['general', 'romantic', 'playful', 'surprise', 'compliment', 'intimate', 'reconciliation', 'guidance', 'negotiation', 'date'])
     .withMessage('請求類型無效'),
   body('scheduled_time')
     .optional({ nullable: true })
@@ -198,6 +198,14 @@ router.post('/', [
     .optional({ nullable: true })
     .isLength({ max: 500 })
     .withMessage('script_scenario 過長'),
+  body('date_location')
+    .optional({ nullable: true })
+    .isLength({ max: 200 })
+    .withMessage('約會地點不能超過200個字'),
+  body('date_theme')
+    .optional({ nullable: true })
+    .isLength({ max: 100 })
+    .withMessage('約會主題不能超過100個字'),
   body('alt_plan_ids')
     .optional({ nullable: true })
     .isArray({ max: 10 })
@@ -218,10 +226,21 @@ router.post('/', [
     }
 
     const userId = req.user.id;
-    const { message, request_type, scheduled_time, roleplay_category, script_title, script_scenario, alt_plan_ids } = req.body;
+    const {
+      message,
+      request_type,
+      scheduled_time,
+      roleplay_category,
+      script_title,
+      script_scenario,
+      date_location,
+      date_theme,
+      alt_plan_ids,
+    } = req.body;
 
     logInfo('Creating intimacy request', {
       userId, request_type, hasMessage: !!message, hasSchedule: !!scheduled_time,
+      hasDateLocation: !!date_location, hasDateTheme: !!date_theme,
       linkedPlans: Array.isArray(alt_plan_ids) ? alt_plan_ids.length : 0,
     });
 
@@ -255,11 +274,27 @@ router.post('/', [
     const result = await db.query(`
       INSERT INTO intimacy_requests (
         id, couple_id, sender_id, receiver_id, message_content, request_type,
-        roleplay_category, script_title, script_scenario, scheduled_time, status, created_at, alt_plan_ids
+        roleplay_category, script_title, script_scenario, scheduled_time, status, created_at, alt_plan_ids,
+        date_location, date_theme
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $12::uuid[])
-      RETURNING id, message_content, request_type, roleplay_category, script_title, script_scenario, scheduled_time, status, created_at, alt_plan_ids
-    `, [requestId, coupleId, userId, partnerId, message || null, request_type, roleplay_category || null, script_title || null, script_scenario || null, scheduled_time || null, now, linkedPlans.length ? linkedPlans.map((p) => p.id) : null]);
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $12::uuid[], $13, $14)
+      RETURNING id, message_content, request_type, roleplay_category, script_title, script_scenario, scheduled_time, status, created_at, alt_plan_ids, date_location, date_theme
+    `, [
+      requestId,
+      coupleId,
+      userId,
+      partnerId,
+      message || null,
+      request_type,
+      roleplay_category || null,
+      script_title || null,
+      script_scenario || null,
+      scheduled_time || null,
+      now,
+      linkedPlans.length ? linkedPlans.map((p) => p.id) : null,
+      date_location ? String(date_location).trim() : null,
+      date_theme ? String(date_theme).trim() : null,
+    ]);
 
     if (linkedPlans.length) {
       logInfo('intimacy_negotiation.linked_plans', { requestId, count: linkedPlans.length });
@@ -301,10 +336,15 @@ router.post('/', [
       reconciliation: '和好邀請',
       guidance: '情緒指引',
       negotiation: '替代方案協商',
+      date: '約會邀請',
     };
+    const dateMeta = [
+      date_theme ? `主題：${date_theme}` : null,
+      date_location ? `地點：${date_location}` : null,
+    ].filter(Boolean).join('・');
     const lineInvitePush = [
       `💌 Twogether｜${req.user.nickname || '你的伴侶'} 傳來親密邀請`,
-      `類型：${INTIMACY_TYPE_LABELS[request_type] || request_type}${script_title ? `・劇本《${script_title}》` : ''}`,
+      `類型：${INTIMACY_TYPE_LABELS[request_type] || request_type}${script_title ? `・劇本《${script_title}》` : ''}${dateMeta ? `（${dateMeta}）` : ''}`,
       message ? `「${lineService.excerpt(message)}」` : null,
       linkedPlans.length ? `想討論的方案：${linkedPlans.map((p) => `《${p.title}》`).join('')}` : null,
       '👉 https://twogether.fun',
@@ -313,7 +353,7 @@ router.post('/', [
       line: lineInvitePush,
       title: `💌 ${req.user.nickname || '你的伴侶'} 傳來親密邀請`,
       body: [
-        `${INTIMACY_TYPE_LABELS[request_type] || request_type}${script_title ? `・劇本《${script_title}》` : ''}`,
+        `${INTIMACY_TYPE_LABELS[request_type] || request_type}${script_title ? `・劇本《${script_title}》` : ''}${dateMeta ? `（${dateMeta}）` : ''}`,
         message ? `「${message}」` : null,
       ].filter(Boolean).join('\n'),
       url: '/',
@@ -961,6 +1001,7 @@ router.get('/', async (req, res) => {
       SELECT
         ir.id, ir.message_content, ir.request_type, ir.roleplay_category,
         ir.script_title, ir.script_scenario,
+        ir.date_location, ir.date_theme,
         ir.scheduled_time, ir.status, ir.created_at, ir.responded_at, ir.expires_at,
         ir.response_message, ir.alternative_type, ir.alternative_content,
         ir.alternative_scheduled_time, ir.alt_plan_ids,
@@ -984,6 +1025,8 @@ router.get('/', async (req, res) => {
       roleplay_category: row.roleplay_category,
       script_title: row.script_title,
       script_scenario: row.script_scenario,
+      date_location: row.date_location,
+      date_theme: row.date_theme,
       scheduled_time: row.scheduled_time,
       status: row.status,
       direction: row.direction,

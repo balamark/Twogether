@@ -200,7 +200,8 @@ class EmailService {
       intimate: '親密時光',
       reconciliation: '真心和解',
       guidance: '情緒指引',
-      negotiation: '替代方案協商'
+      negotiation: '替代方案協商',
+      date: '約會邀請'
     };
     const typeLabel = typeTranslations[requestType] || '';
 

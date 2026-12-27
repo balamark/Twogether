@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Camera, MapPin, Play, Clock, Trash2, CalendarDays, List, Plus, ChevronRight } from 'lucide-react';
+import { Camera, MapPin, Play, Clock, Trash2, CalendarDays, List, Plus, ChevronRight, Mail } from 'lucide-react';
 import CalendarDatePicker from './CalendarDatePicker';
 import InfoHint from './InfoHint';
 import { IntimacyStatsCards, CalendarHeatmap } from './AchievementsView';
@@ -951,6 +951,27 @@ const CalendarView = ({
           <Plus className="w-4 h-4" strokeWidth={2} /> {tr('記錄今天', 'Record today')}
         </button>
       </header>
+
+      {/* Direct entry to 親密邀請紀錄 — complements 記錄時光 (moments kept vs. invitations sent & received). */}
+      <button
+        type="button"
+        data-testid="calendar-intimacy-history-entry"
+        onClick={() => setCurrentView('intimacy-history')}
+        className="w-full flex items-center gap-3 rounded-2xl border border-petal-rule-soft bg-white px-4 py-3 text-left hover:border-petal-rose transition-colors shadow-soft"
+      >
+        <span className="w-9 h-9 rounded-xl bg-petal-rose/15 text-petal-rose-deep flex items-center justify-center shrink-0">
+          <Mail className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-body text-sm font-medium text-petal-ink">
+            {tr('親密邀請紀錄', 'Intimacy invitations')}
+          </span>
+          <span className="block font-body text-xs text-petal-muted mt-0.5">
+            {tr('查看發送與收到的邀請、回覆狀態與約會安排', 'View invitations sent & received, replies, and date plans')}
+          </span>
+        </span>
+        <ChevronRight className="w-4 h-4 text-petal-muted shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      </button>
 
       {pendingCheckin && (
         <MomentCheckinCard

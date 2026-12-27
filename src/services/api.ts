@@ -331,6 +331,8 @@ interface IntimacyRequest {
   roleplayCategory?: string;
   scriptTitle?: string;
   scriptScenario?: string;
+  dateLocation?: string;
+  dateTheme?: string;
   scheduledTime?: string;
   status: string;
   respondedAt?: string;
@@ -351,6 +353,8 @@ interface CreateIntimacyRequestRequest {
   roleplayCategory?: string;
   scriptTitle?: string;
   scriptScenario?: string;
+  dateLocation?: string;
+  dateTheme?: string;
   scheduledTime?: string;
   altPlanIds?: string[];
 }
@@ -3500,10 +3504,10 @@ class ApiService {
   async createIntimacyRequest(request: CreateIntimacyRequestRequest): Promise<IntimacyRequest> {
     try {
       // Map request types to server-accepted values. A few categories carry a
-      // distinct meaning end-to-end (compliment / reconciliation / guidance);
+      // distinct meaning end-to-end (compliment / reconciliation / guidance / negotiation / date);
       // everything else (incl. scheduled) is stored as a generic intimate request.
       let requestType = request.requestType;
-      if (!['compliment', 'reconciliation', 'guidance', 'negotiation'].includes(requestType)) {
+      if (!['compliment', 'reconciliation', 'guidance', 'negotiation', 'date'].includes(requestType)) {
         requestType = 'intimate';
       }
 
@@ -3513,6 +3517,8 @@ class ApiService {
         roleplay_category: request.roleplayCategory,
         script_title: request.scriptTitle,
         script_scenario: clipText(request.scriptScenario, SCRIPT_SCENARIO_SEND_MAX),
+        date_location: request.dateLocation?.trim() || undefined,
+        date_theme: request.dateTheme?.trim() || undefined,
         scheduled_time: request.scheduledTime,
         alt_plan_ids: request.altPlanIds?.length ? request.altPlanIds : undefined,
       });
@@ -4893,6 +4899,8 @@ class ApiService {
       roleplay_category?: string;
       script_title?: string;
       script_scenario?: string;
+      date_location?: string;
+      date_theme?: string;
       scheduled_time?: string;
       status?: string;
       responded_at?: string;
@@ -4919,6 +4927,8 @@ class ApiService {
       roleplayCategory: typedData?.roleplay_category,
       scriptTitle: typedData?.script_title,
       scriptScenario: typedData?.script_scenario,
+      dateLocation: typedData?.date_location,
+      dateTheme: typedData?.date_theme,
       scheduledTime: typedData?.scheduled_time,
       status: typedData?.status || '',
       respondedAt: typedData?.responded_at,
