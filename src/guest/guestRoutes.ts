@@ -886,7 +886,21 @@ export const ROUTES: GuestRoute[] = [
   } },
 
   // ── 親密邀請 intimacy requests ─────────────────────────────────────────────
-  { method: 'get', re: P('/intimacy-requests'), handler: ({ db }) => ok({ requests: t(db, 'intimacy_requests'), intimacy_requests: t(db, 'intimacy_requests') }) },
+  { method: 'get', re: P('/intimacy-requests'), handler: ({ db }) => {
+    const rows = t(db, 'intimacy_requests').map((r) => {
+      const senderId = str(r.sender_id || r.requester_id);
+      const receiverId = str(r.receiver_id || r.recipient_id);
+      return {
+        ...r,
+        sender_id: senderId,
+        receiver_id: receiverId,
+        sender_nickname: str(r.sender_nickname || r.requester_nickname),
+        receiver_nickname: str(r.receiver_nickname || r.recipient_nickname),
+        direction: r.direction || (senderId === ME ? 'sent' : 'received'),
+      };
+    });
+    return ok({ requests: rows, intimacy_requests: rows });
+  } },
   { method: 'get', re: P('/intimacy-requests/stats'), handler: ({ db }) => {
     const reqs = t(db, 'intimacy_requests').filter((r) => r.recipient_id === ME && r.request_type !== 'negotiation');
     const nowMs = Date.now();

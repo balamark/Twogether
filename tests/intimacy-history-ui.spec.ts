@@ -1,8 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 
+const DB_KEY = 'tw_guest_db_v1';
+
 async function skipTour(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem('tw:guestTourDone', '1');
+    sessionStorage.setItem('tw_guest_tour_seen', '1');
     localStorage.setItem('tw:intimacyStatsCollapsed', 'false');
     localStorage.setItem('tw:intimacyWarmthCollapsed', 'false');
   });
@@ -13,23 +15,27 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
     await skipTour(page);
     await page.goto('/');
 
-    // Seed additional intimacy invitations in guest localStorage so we can exercise
-    // pending, accepted, declined, long text truncation, script search, and sorting.
-    await page.evaluate(() => {
-      const raw = localStorage.getItem('tw:guestDb');
-      if (!raw) return;
+    // Seed additional intimacy invitations in the guest sessionStorage DB so we can
+    // exercise pending, accepted, declined, long text truncation, script search, and sorting.
+    const seeded = await page.evaluate((dbKey) => {
+      const raw = sessionStorage.getItem(dbKey);
+      if (!raw) return false;
       const db = JSON.parse(raw);
       const now = Date.now();
       const isoAgo = (days: number) => new Date(now - days * 86_400_000).toISOString();
       const isoFuture = (days: number) => new Date(now + days * 86_400_000).toISOString();
-      const me = db.me?.id || 'guest-me';
-      const partner = db.partner?.id || 'guest-partner';
+      const me = 'guest-me';
+      const partner = 'guest-partner';
 
+      db.dirty = true;
       db.intimacy_requests = [
         {
           id: 'gir-accepted',
           requester_id: partner,
           recipient_id: me,
+          sender_id: partner,
+          receiver_id: me,
+          direction: 'received',
           request_type: 'intimate',
           message_content:
             '林總監，今天想不想特別放鬆一下？\n如果是你的話，我不會排斥。\n我已經把房間的燈光調暗，也放了你最喜歡的音樂，希望今晚我們可以慢慢享受只有兩個人的時光，不用趕時間，也不必想工作的事。',
@@ -40,11 +46,16 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
           responded_at: isoAgo(1),
           requester_nickname: '阿哲',
           recipient_nickname: '小安',
+          sender_nickname: '阿哲',
+          receiver_nickname: '小安',
         },
         {
           id: 'gir-pending',
           requester_id: partner,
           recipient_id: me,
+          sender_id: partner,
+          receiver_id: me,
+          direction: 'received',
           request_type: 'romantic',
           message_content: '這週五晚上想跟你單獨約會，一起去散步再回家抱抱',
           script_title: '週末微醺夜',
@@ -53,11 +64,16 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
           created_at: isoAgo(1),
           requester_nickname: '阿哲',
           recipient_nickname: '小安',
+          sender_nickname: '阿哲',
+          receiver_nickname: '小安',
         },
         {
           id: 'gir-declined',
           requester_id: partner,
           recipient_id: me,
+          sender_id: partner,
+          receiver_id: me,
+          direction: 'received',
           request_type: 'intimate',
           message_content: '今晚臨時加班好累，改天再約',
           status: 'rejected',
@@ -65,11 +81,16 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
           responded_at: isoAgo(8),
           requester_nickname: '阿哲',
           recipient_nickname: '小安',
+          sender_nickname: '阿哲',
+          receiver_nickname: '小安',
         },
         {
           id: 'gir-sent-1',
           requester_id: me,
           recipient_id: partner,
+          sender_id: me,
+          receiver_id: partner,
+          direction: 'sent',
           request_type: 'playful',
           message_content: '想聽你說晚安再抱著睡',
           status: 'accepted',
@@ -77,11 +98,15 @@ test.describe('親密邀請紀錄 UI redesign & 關係溫度回顧', () => {
           responded_at: isoAgo(3),
           requester_nickname: '小安',
           recipient_nickname: '阿哲',
+          sender_nickname: '小安',
+          receiver_nickname: '阿哲',
         },
       ];
-      localStorage.setItem('tw:guestDb', JSON.stringify(db));
-    });
+      sessionStorage.setItem(dbKey, JSON.stringify(db));
+      return true;
+    }, DB_KEY);
 
+    expect(seeded).toBe(true);
     await page.reload();
 
     // Open 親密邀請紀錄 from guest menu
