@@ -206,7 +206,7 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
     return (
       <div
         data-testid="suggested-issues-retry-card"
-        className="rounded-2xl border border-petal-rule bg-petal-cream/70 px-4 py-3 flex items-center justify-between gap-3"
+        className="rounded-2xl border border-petal-rule bg-petal-cream px-4 py-3 flex items-center justify-between gap-3"
       >
         <p className="font-body text-xs text-petal-muted">
           {tr('未能自動整理這段對話中可能值得帶去諮商的議題。', 'We couldn\'t check for counseling topics from this conversation yet.')}
@@ -302,7 +302,7 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
                         onChange={(e) => setEditTitle(e.target.value)}
                         maxLength={160}
                         data-testid="suggested-issue-edit-title"
-                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream/50 focus:border-petal-ink focus:outline-none font-body text-sm text-petal-ink"
+                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream-2/50 focus:border-petal-ink focus:outline-none font-body text-sm text-petal-ink"
                       />
                     </div>
                     <div>
@@ -315,7 +315,7 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
                         maxLength={1000}
                         rows={2}
                         data-testid="suggested-issue-edit-description"
-                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream/50 focus:border-petal-ink focus:outline-none font-body text-xs text-petal-ink resize-none"
+                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream-2/50 focus:border-petal-ink focus:outline-none font-body text-xs text-petal-ink resize-none"
                       />
                     </div>
                     <div>
@@ -328,7 +328,7 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
                         maxLength={1000}
                         rows={2}
                         data-testid="suggested-issue-edit-context"
-                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream/50 focus:border-petal-ink focus:outline-none font-body text-xs text-petal-ink resize-none"
+                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream-2/50 focus:border-petal-ink focus:outline-none font-body text-xs text-petal-ink resize-none"
                       />
                     </div>
                     <div className="flex flex-wrap items-center gap-2 pt-1">

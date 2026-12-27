@@ -573,21 +573,21 @@ const CounselingIssuesSection: React.FC<Props> = ({
                         value={issueTitle}
                         onChange={(e) => setIssueTitle(e.target.value)}
                         maxLength={160}
-                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream/50 font-body text-sm text-petal-ink"
+                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream-2/50 font-body text-sm text-petal-ink"
                       />
                       <textarea
                         value={issueDesc}
                         onChange={(e) => setIssueDesc(e.target.value)}
                         maxLength={1000}
                         rows={2}
-                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream/50 font-body text-xs text-petal-ink resize-none"
+                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream-2/50 font-body text-xs text-petal-ink resize-none"
                       />
                       <textarea
                         value={issueCtx}
                         onChange={(e) => setIssueCtx(e.target.value)}
                         maxLength={1000}
                         rows={2}
-                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream/50 font-body text-xs text-petal-ink resize-none"
+                        className="w-full px-3 py-1.5 rounded-lg border border-petal-rule bg-petal-cream-2/50 font-body text-xs text-petal-ink resize-none"
                       />
                       <div className="flex gap-2">
                         <button
