@@ -224,7 +224,7 @@ router.get('/', async (req, res) => {
     const space = await resolveSpace(req, res);
     if (!space) return;
 
-    const [messages, agenda, openSession, past, topics, summaries] = await Promise.all([
+    const [messages, agenda, openSession, past, topics, summaries, counselingAgenda] = await Promise.all([
       db.query(`${MESSAGE_SELECT} WHERE m.link_id = $1 ORDER BY m.created_at DESC LIMIT 200`, [space.link_id]),
       db.query(
         `SELECT a.*, u.nickname AS creator_nickname
@@ -251,6 +251,9 @@ router.get('/', async (req, res) => {
       ),
       loadTopics(space.couple_id),
       eventsRoutes.listTherapySummariesForCouple(space.couple_id).catch(() => []),
+      require('../services/counselingIssuesService')
+        .listCounselingSummaryItems(space.couple_id, { confirmedOnly: true })
+        .catch(() => ({ confirmedIssues: [], pendingSuggestions: [], patterns: [] })),
     ]);
 
     res.json({
@@ -264,6 +267,8 @@ router.get('/', async (req, res) => {
       sessionCount: past.rows.length + (openSession ? 1 : 0),
       topics,
       summaries: summaries.slice(0, 5),
+      counselingIssues: counselingAgenda.confirmedIssues || [],
+      recurringPatterns: counselingAgenda.patterns || [],
     });
   } catch (error) {
     logError('dedicatedSpace.overview failed', { userId: req.user?.id, err: error.message });

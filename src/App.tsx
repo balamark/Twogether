@@ -3109,7 +3109,15 @@ const LoveTimeApp = () => {
       case 'therapists': return (
         <div>
           <TalkSwitcher current="therapists" onNavigate={setCurrentView} openRequest={talkMenuRequest} onOpenRequestConsumed={consumeTalkMenuRequest} />
-          <TherapistsView authState={visitorAuthState} showNotification={showNotification} mode="user" />
+          <TherapistsView
+            authState={visitorAuthState}
+            showNotification={showNotification}
+            mode="user"
+            onOpenEvent={(eventId) => {
+              setPendingEventId(eventId);
+              setCurrentView('events');
+            }}
+          />
         </div>
       );
       // 諮商師工作台 — the counselor role's own page. Only reachable while

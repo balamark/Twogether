@@ -3936,6 +3936,447 @@ async function generateGuestPartnerReply({ eventSummary, recentMessages }) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Automatic Conversation Issue Extraction (Level 1)
+// ---------------------------------------------------------------------------
+// Runs after a conversation reaches completion. Crucially, completion means
+// the couple stopped discussing this thread — NOT that the underlying issue is
+// resolved. The model independently evaluates whether unresolved tensions,
+// differing expectations, unaddressed needs, or unanswered questions remain.
+
+const CONVERSATION_ISSUE_EXTRACTION_SYSTEM_PROMPT = `你是一位溫柔、專業、中立的伴侶諮商助理。一對伴侶剛剛結束了一段對話（可能已收尾或暫告一段落），你的任務是獨立判斷這段對話中是否仍有「尚未解決、值得帶去和真人諮商師討論」的議題，並以繁體中文整理成結構化的建議卡片。
+
+關鍵前提：
+- 「對話結束」不等於「議題已解決」。即使雙方已按下收尾或寫下暫時約定，仍可能有期待落差、未被充分回應的需求、反覆出現的互動張力，或明確留下卻沒回答的問題。
+- 相反地，若雙方已經真正達成共識、情緒已被接住、沒有遺留的未解議題，或對話過短、資訊不足，請回傳空的 suggested_issues 陣列，絕對不要為了填滿而臆測或硬湊議題。
+
+擷取守則（務必嚴格遵守）：
+1. 聚焦在「尚未解決且值得帶去諮商討論的議題」，不要把一般意見不同或已經圓滿解決的事硬拆成議題。
+2. 區分「表面事件」與「底層可討論的主題」（例如從「公園要不要回家」提煉出「育兒情境中的溝通與決策方式」），不要只寫流水帳式的對話摘要。
+3. 使用完全中立、不帶評斷的語言；絕對不要假設哪一方對或錯、不要指責任何一方、不要下心理診斷或貼人格標籤。
+4. 若同一段對話包含多個彼此獨立的未解議題，請分別列為獨立卡片（最多 4 個），不要把不相關的議題混在一起。
+5. 「底層需求（underlying_needs）」永遠只是「值得探索的假設」，絕非既定事實；在 description 與 context 中請使用「可能反映…」「或許與…有關」「值得進一步探索…」等保留語氣。
+6. 區分觀察到的事實與推論：若對話偏向單方面發言（oneSided 為 true），務必在 context 中清楚標示哪些是已表達的一方觀點、另一方立場尚未充分呈現，絕不可代另一方臆測內心動機。
+7. 重複檢查：系統會提供目前已存在於諮商摘要中的既有議題清單（existingIssues）。若你發現某個新議題與既有議題本質高度重疊，請在 possible_duplicate_of_id 填入該既有議題的 id，讓使用者決定要將這次對話併入既有議題作為補充脈絡，或是另建獨立議題。
+8. 遵守標點規則。
+
+回應請只呼叫 emit_conversation_issues tool，不要輸出其他文字。`;
+
+const CONVERSATION_ISSUE_EXTRACTION_TOOL_SCHEMA = {
+  name: 'emit_conversation_issues',
+  description: 'Return structured unresolved discussion topics worth bringing to human counseling, or an empty array if none remain.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      suggested_issues: {
+        type: 'array',
+        maxItems: 4,
+        items: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', maxLength: 80, description: '精煉、中立、可帶去諮商討論的主題名稱' },
+            description: { type: 'string', maxLength: 260, description: '說明為何這個議題可能值得與心理師討論，採假設與探索語氣' },
+            context: { type: 'string', maxLength: 260, description: '簡述這段對話中觀察到的情境脈絡，不偏袒任何一方' },
+            underlying_needs: {
+              type: 'array',
+              maxItems: 4,
+              items: { type: 'string', maxLength: 60 },
+              description: '可能反映的底層需求假設（例如「可能希望被聽見」「或許期待共同參與決定」）',
+            },
+            participant_attributions: {
+              type: 'array',
+              maxItems: 2,
+              items: {
+                type: 'object',
+                properties: {
+                  who: { type: 'string', maxLength: 40, description: '參與者暱稱' },
+                  note: { type: 'string', maxLength: 120, description: '該參與者在對話中直接表達的觀點或關切' },
+                },
+                required: ['who', 'note'],
+              },
+            },
+            possible_duplicate_of_id: {
+              type: ['string', 'null'],
+              description: '若與既有諮商摘要議題高度重疊，填入該既有議題的 id；否則為 null',
+            },
+          },
+          required: ['title', 'description', 'context', 'underlying_needs'],
+        },
+      },
+    },
+    required: ['suggested_issues'],
+  },
+};
+
+async function extractConversationIssues({ event, messages, closure, commitments, existingIssues, partners, oneSided }) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  const existing = Array.isArray(existingIssues) ? existingIssues : [];
+  const comms = Array.isArray(commitments) ? commitments : [];
+  const lines = [];
+
+  lines.push(`對話標題：${(event?.title || '未命名').toString().trim()}`);
+  if (event?.summary) lines.push(`事件摘要：${event.summary.toString().trim()}`);
+  if (Array.isArray(event?.tags) && event.tags.length) lines.push(`主題標籤：${event.tags.join('、')}`);
+  if (Array.isArray(event?.emotions) && event.emotions.length) lines.push(`情緒標籤：${event.emotions.join('、')}`);
+  if (partners && (partners.user1 || partners.user2)) {
+    lines.push(`參與者：${[partners.user1, partners.user2].filter(Boolean).join('、')}`);
+  }
+  if (oneSided) {
+    lines.push('提醒：這段對話目前僅有一方發言（單方視角），請明確區分已表達的陳述與尚未呈現的另一方觀點。');
+  }
+  if (closure) {
+    lines.push(`收尾狀態：${closure.status || 'finalized'}`);
+    if (closure.shared_decision) {
+      lines.push(`共同決定（${closure.shared_decision_status || 'none'}）：${closure.shared_decision}`);
+    }
+    if (closure.shared_decision_note) {
+      lines.push(`對共同決定的調整建議：${closure.shared_decision_note}`);
+    }
+  }
+  if (comms.length) {
+    lines.push('雙方收尾約定：');
+    comms.forEach((c) => {
+      lines.push(`- ${c.who || '一方'}：${c.text}${c.reviewStatus === 'change_requested' ? '（對方曾提出調整建議）' : ''}`);
+    });
+  }
+
+  lines.push('', '對話內容（依時間順序）：');
+  msgs.slice(-30).forEach((m, i) => {
+    const speaker = m.isAi ? '[AI 伴侶引導]' : (m.senderName || '參與者');
+    lines.push(`${i + 1}. ${speaker}：${(m.content || '').toString().trim()}`);
+  });
+
+  if (existing.length) {
+    lines.push('', '目前已加入諮商摘要的既有議題（用於檢查是否可能重複）：');
+    existing.slice(0, 25).forEach((iss) => {
+      lines.push(`- id=${iss.id}｜標題：${iss.title}｜說明：${(iss.description || '').slice(0, 100)}`);
+    });
+  }
+
+  const userContent = lines.join('\n');
+  const startedAt = Date.now();
+  const response = await getClient().messages.create({
+    model: MODEL,
+    max_tokens: 2200,
+    system: [
+      {
+        type: 'text',
+        text: CONVERSATION_ISSUE_EXTRACTION_SYSTEM_PROMPT + PUNCTUATION_RULE,
+        cache_control: { type: 'ephemeral' },
+      },
+    ],
+    tools: [CONVERSATION_ISSUE_EXTRACTION_TOOL_SCHEMA],
+    tool_choice: { type: 'tool', name: 'emit_conversation_issues' },
+    messages: [{ role: 'user', content: userContent }],
+  });
+
+  const ms = Date.now() - startedAt;
+  const u = response.usage || {};
+  const cost = estimateCostUSD(response.model || MODEL, u);
+  logInfo('llm.claude.issue_extraction', {
+    model: response.model || MODEL,
+    durationMs: ms,
+    messageCount: msgs.length,
+    existingCount: existing.length,
+    inputTokens: u.input_tokens || 0,
+    outputTokens: u.output_tokens || 0,
+    cacheCreate: u.cache_creation_input_tokens || 0,
+    cacheRead: u.cache_read_input_tokens || 0,
+    costUsd: cost,
+  });
+
+  const toolUse = response.content.find(
+    (b) => b.type === 'tool_use' && b.name === 'emit_conversation_issues'
+  );
+  if (!toolUse) {
+    throw new Error('Claude did not return a tool_use block for issue extraction');
+  }
+
+  const existingIds = new Set(existing.map((e) => e.id));
+  const rawList = Array.isArray(toolUse.input?.suggested_issues) ? toolUse.input.suggested_issues : [];
+  const cleanStr = (s, max) => (s || '').toString().trim().slice(0, max);
+
+  const suggested_issues = rawList
+    .filter((item) => item && cleanStr(item.title, 160))
+    .slice(0, 4)
+    .map((item) => ({
+      title: cleanStr(item.title, 160),
+      description: cleanStr(item.description, 600),
+      context: cleanStr(item.context, 600),
+      underlying_needs: (Array.isArray(item.underlying_needs) ? item.underlying_needs : [])
+        .map((n) => cleanStr(n, 80))
+        .filter(Boolean)
+        .slice(0, 4),
+      participant_attributions: (Array.isArray(item.participant_attributions) ? item.participant_attributions : [])
+        .filter((p) => p && cleanStr(p.who, 40) && cleanStr(p.note, 200))
+        .map((p) => ({ who: cleanStr(p.who, 40), note: cleanStr(p.note, 200) }))
+        .slice(0, 2),
+      possible_duplicate_of_id:
+        item.possible_duplicate_of_id && existingIds.has(item.possible_duplicate_of_id)
+          ? item.possible_duplicate_of_id
+          : null,
+    }));
+
+  return {
+    suggested_issues,
+    _meta: {
+      provider: 'claude',
+      model: response.model || MODEL,
+      durationMs: ms,
+      usage: {
+        inputTokens: u.input_tokens || 0,
+        outputTokens: u.output_tokens || 0,
+        cacheCreateTokens: u.cache_creation_input_tokens || 0,
+        cacheReadTokens: u.cache_read_input_tokens || 0,
+      },
+      costUsd: cost,
+      assembledPrompt: userContent,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Incremental Cross-Conversation Recurring Needs Analysis (Level 2)
+// ---------------------------------------------------------------------------
+// Compares a newly confirmed Level 1 issue against existing recurring patterns
+// and other confirmed issues from DISTINCT conversations — never re-reading
+// all raw historical transcripts — so cost stays bounded and raw facts stay
+// separated from AI-inferred patterns.
+
+const RECURRING_PATTERNS_SYSTEM_PROMPT = `你是一位溫柔、專業、中立的伴侶諮商助理。你的任務是進行「增量式跨對話反覆需求分析（Incremental Recurring Needs Analysis）」：當使用者新確認了一個尚未解決的議題（newIssue），請比對「既有的反覆模式（existingPatterns）」與「其他不同對話的已確認議題（confirmedIssues）」，判斷是否更新既有模式，或發現一個跨越多段不同對話的共通需求／衝突模式／關係主題。請永遠以繁體中文回覆。
+
+嚴格守則：
+1. 絕對不可從單一事件過度推論：只有在至少 2 段「不同對話（不同 source_event_id）」的議題指向相同底層需求或互動模式時，才可建立 new_patterns。若只出現在單一對話，請回傳空的 updates 與 new_patterns。
+2. 不可只因表面字眼相似就歸為同一模式；重點在於「不同生活事件背後是否反映相同的底層需求」（例如公園教養分歧、週末安排、家務分工都可能反映「希望在共同決定前先被聽見與尊重」）。
+3. 區分「反覆出現的需求（recurring_need）」與「反覆出現的互動行為模式（conflict_pattern）」以及「較廣的關係主題（relationship_theme）」。
+4. 嚴禁心理診斷、嚴禁人格標籤（如焦慮型、控制狂、逃避人格）、嚴禁評斷對錯。描述請始終採用假設與邀請探索的語氣（「可能反映…」「或許值得一起探索…」）。
+5. 不要假設雙方對事件有相同詮釋；若來源議題中能看出是由哪一方表達或確認，請保留在 expressed_by 中。
+6. 若某模式與使用者曾略過的主題（dismissedPatternTitles）高度雷同，請不要重複提出。
+7. 優先透過 updates 連結到既有模式，避免產生重複模式。
+8. 遵守標點規則。
+
+回應請只呼叫 emit_recurring_pattern_updates tool，不要輸出其他文字。`;
+
+const RECURRING_PATTERNS_TOOL_SCHEMA = {
+  name: 'emit_recurring_pattern_updates',
+  description: 'Return incremental updates to existing recurring patterns and/or newly discovered cross-conversation patterns.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      updates: {
+        type: 'array',
+        maxItems: 3,
+        items: {
+          type: 'object',
+          properties: {
+            pattern_id: { type: 'string', description: '既有 recurring_pattern 的 id' },
+            updated_description: { type: 'string', maxLength: 300, description: '可選：微調後更貼合多個事件脈絡的中立描述' },
+            expressed_by: {
+              type: 'array',
+              maxItems: 2,
+              items: {
+                type: 'object',
+                properties: {
+                  who: { type: 'string', maxLength: 40 },
+                  note: { type: 'string', maxLength: 120 },
+                },
+                required: ['who'],
+              },
+            },
+          },
+          required: ['pattern_id'],
+        },
+      },
+      new_patterns: {
+        type: 'array',
+        maxItems: 2,
+        items: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', maxLength: 80, description: '跨對話的反覆需求或關係主題名稱' },
+            description: { type: 'string', maxLength: 300, description: '中立、假設語氣的說明，指出此主題如何跨不同情境出現' },
+            pattern_type: {
+              type: 'string',
+              enum: ['recurring_need', 'conflict_pattern', 'relationship_theme', 'emerging_pattern'],
+            },
+            category: {
+              type: 'string',
+              enum: ['communication', 'parenting', 'emotional_connection', 'household', 'trust', 'autonomy', 'fairness', 'intimacy', 'other'],
+            },
+            matched_issue_ids: {
+              type: 'array',
+              minItems: 2,
+              maxItems: 10,
+              items: { type: 'string' },
+              description: '支撐此模式的議題 id（必須包含 newIssue 的 id 及至少一個來自不同對話的議題 id）',
+            },
+            expressed_by: {
+              type: 'array',
+              maxItems: 2,
+              items: {
+                type: 'object',
+                properties: {
+                  who: { type: 'string', maxLength: 40 },
+                  note: { type: 'string', maxLength: 120 },
+                },
+                required: ['who'],
+              },
+            },
+          },
+          required: ['title', 'description', 'pattern_type', 'category', 'matched_issue_ids'],
+        },
+      },
+    },
+    required: ['updates', 'new_patterns'],
+  },
+};
+
+async function analyzeRecurringPatternsIncremental({
+  newIssue,
+  confirmedIssues,
+  existingPatterns,
+  dismissedPatternTitles,
+}) {
+  const issues = Array.isArray(confirmedIssues) ? confirmedIssues : [];
+  const patterns = Array.isArray(existingPatterns) ? existingPatterns : [];
+  const dismissed = Array.isArray(dismissedPatternTitles) ? dismissedPatternTitles : [];
+  const lines = [];
+
+  lines.push('【新確認的議題（newIssue）】');
+  lines.push(`- id=${newIssue.id}｜source_event_id=${newIssue.sourceEventId || 'none'}｜來源對話：《${newIssue.sourceEventTitle || '對話'}》`);
+  lines.push(`  標題：${newIssue.title}`);
+  if (newIssue.description) lines.push(`  說明：${newIssue.description}`);
+  if (newIssue.context) lines.push(`  脈絡：${newIssue.context}`);
+  if (Array.isArray(newIssue.underlyingNeeds) && newIssue.underlyingNeeds.length) {
+    lines.push(`  可能底層需求：${newIssue.underlyingNeeds.join('、')}`);
+  }
+  if (Array.isArray(newIssue.participantAttributions) && newIssue.participantAttributions.length) {
+    lines.push(`  參與者觀點：${newIssue.participantAttributions.map((p) => `${p.who}：${p.note}`).join('；')}`);
+  }
+
+  if (patterns.length) {
+    lines.push('', '【既有的反覆模式（existingPatterns）】');
+    patterns.forEach((p) => {
+      lines.push(`- pattern_id=${p.id}｜類型：${p.patternType}｜分類：${p.category}｜頻率：${p.frequency}｜標題：${p.title}`);
+      if (p.description) lines.push(`  說明：${p.description}`);
+    });
+  }
+
+  const otherIssues = issues.filter((i) => i.id !== newIssue.id);
+  if (otherIssues.length) {
+    lines.push('', '【其他已確認的議題（confirmedIssues）】');
+    otherIssues.slice(0, 30).forEach((iss) => {
+      lines.push(`- id=${iss.id}｜source_event_id=${iss.sourceEventId || 'none'}｜來源對話：《${iss.sourceEventTitle || '對話'}》｜標題：${iss.title}`);
+      if (iss.description) lines.push(`  說明：${iss.description.slice(0, 140)}`);
+      if (Array.isArray(iss.underlyingNeeds) && iss.underlyingNeeds.length) {
+        lines.push(`  可能底層需求：${iss.underlyingNeeds.join('、')}`);
+      }
+    });
+  }
+
+  if (dismissed.length) {
+    lines.push('', `【使用者先前已略過的模式（請勿重複提出）】：${dismissed.slice(0, 15).join('、')}`);
+  }
+
+  const userContent = lines.join('\n');
+  const startedAt = Date.now();
+  const response = await getClient().messages.create({
+    model: MODEL,
+    max_tokens: 1800,
+    system: [
+      {
+        type: 'text',
+        text: RECURRING_PATTERNS_SYSTEM_PROMPT + PUNCTUATION_RULE,
+        cache_control: { type: 'ephemeral' },
+      },
+    ],
+    tools: [RECURRING_PATTERNS_TOOL_SCHEMA],
+    tool_choice: { type: 'tool', name: 'emit_recurring_pattern_updates' },
+    messages: [{ role: 'user', content: userContent }],
+  });
+
+  const ms = Date.now() - startedAt;
+  const u = response.usage || {};
+  const cost = estimateCostUSD(response.model || MODEL, u);
+  logInfo('llm.claude.recurring_patterns', {
+    model: response.model || MODEL,
+    durationMs: ms,
+    existingPatterns: patterns.length,
+    confirmedIssues: issues.length,
+    inputTokens: u.input_tokens || 0,
+    outputTokens: u.output_tokens || 0,
+    cacheCreate: u.cache_creation_input_tokens || 0,
+    cacheRead: u.cache_read_input_tokens || 0,
+    costUsd: cost,
+  });
+
+  const toolUse = response.content.find(
+    (b) => b.type === 'tool_use' && b.name === 'emit_recurring_pattern_updates'
+  );
+  if (!toolUse) {
+    throw new Error('Claude did not return a tool_use block for recurring patterns');
+  }
+
+  const cleanStr = (s, max) => (s || '').toString().trim().slice(0, max);
+  const validPatternIds = new Set(patterns.map((p) => p.id));
+  const validIssueIds = new Set(issues.map((i) => i.id));
+  validIssueIds.add(newIssue.id);
+
+  const VALID_TYPES = new Set(['recurring_need', 'conflict_pattern', 'relationship_theme', 'emerging_pattern']);
+  const VALID_CATS = new Set(['communication', 'parenting', 'emotional_connection', 'household', 'trust', 'autonomy', 'fairness', 'intimacy', 'other']);
+
+  const cleanExpressedBy = (arr) =>
+    (Array.isArray(arr) ? arr : [])
+      .filter((x) => x && cleanStr(x.who, 40))
+      .map((x) => ({ who: cleanStr(x.who, 40), ...(x.note ? { note: cleanStr(x.note, 160) } : {}) }))
+      .slice(0, 2);
+
+  const updates = (Array.isArray(toolUse.input?.updates) ? toolUse.input.updates : [])
+    .filter((uItem) => uItem && validPatternIds.has(uItem.pattern_id))
+    .slice(0, 3)
+    .map((uItem) => ({
+      pattern_id: uItem.pattern_id,
+      updated_description: uItem.updated_description ? cleanStr(uItem.updated_description, 500) : null,
+      expressed_by: cleanExpressedBy(uItem.expressed_by),
+    }));
+
+  const new_patterns = (Array.isArray(toolUse.input?.new_patterns) ? toolUse.input.new_patterns : [])
+    .filter((np) => np && cleanStr(np.title, 160))
+    .slice(0, 2)
+    .map((np) => {
+      const matched = [...new Set(
+        (Array.isArray(np.matched_issue_ids) ? np.matched_issue_ids : []).filter((id) => validIssueIds.has(id))
+      )];
+      if (!matched.includes(newIssue.id)) matched.push(newIssue.id);
+      return {
+        title: cleanStr(np.title, 160),
+        description: cleanStr(np.description, 500),
+        pattern_type: VALID_TYPES.has(np.pattern_type) ? np.pattern_type : 'recurring_need',
+        category: VALID_CATS.has(np.category) ? np.category : 'communication',
+        matched_issue_ids: matched,
+        expressed_by: cleanExpressedBy(np.expressed_by),
+      };
+    });
+
+  return {
+    updates,
+    new_patterns,
+    _meta: {
+      provider: 'claude',
+      model: response.model || MODEL,
+      durationMs: ms,
+      usage: {
+        inputTokens: u.input_tokens || 0,
+        outputTokens: u.output_tokens || 0,
+        cacheCreateTokens: u.cache_creation_input_tokens || 0,
+        cacheReadTokens: u.cache_read_input_tokens || 0,
+      },
+      costUsd: cost,
+      assembledPrompt: userContent,
+    },
+  };
+}
+
 module.exports = {
   generateIcebreaker,
   generateGuestPartnerReply,
@@ -3960,6 +4401,8 @@ module.exports = {
   generateClosureInsight,
   generateDeepDiveReflection,
   generateDeepDiveLetter,
+  extractConversationIssues,
+  analyzeRecurringPatternsIncremental,
   // Exported for prompt-contract regression tests only.
   buildRoleplayUserContent,
   buildWallCounselorUserContent,

@@ -13,6 +13,7 @@ import {
 import type { DedicatedSpaceState } from '../hooks/useDedicatedSpace';
 import ParticipantAvatar from './ParticipantAvatar';
 import TherapySummaryDetail from './TherapySummaryDetail';
+import { CounselingAgendaReadOnly } from './CounselingIssuesSection';
 import { ROLE_STYLE, SEAT_ALIGN } from '../utils/threadRoles';
 import { tr, dateLocale } from '../i18n/tr';
 
@@ -747,7 +748,9 @@ export const DedicatedSessionPane: React.FC<{ state: DedicatedSpaceState }> = ({
 
 const SummaryMaterial: React.FC<{ space: DedicatedSpace }> = ({ space }) => {
   const [openId, setOpenId] = useState<string | null>(space.summaries[0]?.id ?? null);
-  if (space.summaries.length === 0) {
+  const issues = space.counselingIssues ?? [];
+  const patterns = space.recurringPatterns ?? [];
+  if (space.summaries.length === 0 && issues.length === 0 && patterns.length === 0) {
     return (
       <p className="font-body text-xs text-petal-muted leading-relaxed py-2">
         {space.role === 'therapist'
@@ -758,6 +761,7 @@ const SummaryMaterial: React.FC<{ space: DedicatedSpace }> = ({ space }) => {
   }
   return (
     <>
+      <CounselingAgendaReadOnly issues={issues} patterns={patterns} />
       {space.summaries.map((s) => {
         const open = openId === s.id;
         return (

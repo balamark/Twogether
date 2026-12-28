@@ -33,6 +33,7 @@ const { logInfo, logWarn, logError } = require('../lib/logger');
 const { assertEventAccess, sendValidationError } = require('../lib/eventAccess');
 const { notify } = require('../lib/eventNotify');
 const { isAssistField } = require('../lib/closureAi');
+const { extractIssuesForEvent } = require('../services/counselingIssuesService');
 
 const router = express.Router();
 
@@ -430,6 +431,9 @@ async function afterFinalize(access, userId, result, { notifyPartner = true } = 
     // pushes and two emails for one event.
   }
   await writeClosureInsight(eventId, userId);
+  // Automatic Level 1 unresolved-issue extraction on conversation completion.
+  // Error-safe and non-billable so it never disrupts or blocks closure.
+  await extractIssuesForEvent(eventId, userId);
   return result;
 }
 
@@ -492,7 +496,9 @@ async function sweepOverdueClosures({ force = false } = {}) {
             );
           }
         }
-        await writeClosureInsight(eventId, closure?.started_by || participants[0]?.user_id, { charge: false });
+        const actorId = closure?.started_by || participants[0]?.user_id;
+        await writeClosureInsight(eventId, actorId, { charge: false });
+        await extractIssuesForEvent(eventId, actorId);
       }
     }
   } catch (err) {
