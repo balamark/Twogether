@@ -91,6 +91,14 @@ const TherapySummaryCard: React.FC<Props> = ({ authState, showNotification, onOp
     loadCounselingItems();
   }, [loadHistory, loadCounselingItems]);
 
+  useEffect(() => {
+    const onUpdated = () => {
+      loadCounselingItems();
+    };
+    window.addEventListener('twogether:counseling-issues-updated', onUpdated);
+    return () => window.removeEventListener('twogether:counseling-issues-updated', onUpdated);
+  }, [loadCounselingItems]);
+
   // Re-open a past summary from the cache — no AI credit, no server round-trip
   // to regenerate. This is the core of the feature: same digest, zero tokens.
   const viewHistoric = (entry: TherapySummaryHistoryEntry) => {

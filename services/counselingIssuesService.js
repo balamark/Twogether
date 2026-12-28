@@ -35,6 +35,77 @@ function normalizeTextForHash(str) {
     .trim();
 }
 
+function normalizeTitle(str) {
+  return normalizeTextForHash(str).slice(0, 160);
+}
+
+function tokenizeForSimilarity(str) {
+  const clean = String(str || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  const tokens = new Set();
+  for (const part of clean.split(/\s+/)) {
+    if (!part) continue;
+    if (/[\u4e00-\u9fff]/.test(part)) {
+      if (part.length === 1) tokens.add(part);
+      for (let i = 0; i < part.length - 1; i += 1) {
+        tokens.add(part.slice(i, i + 2));
+      }
+    } else if (part.length >= 2) {
+      tokens.add(part);
+    }
+  }
+  return tokens;
+}
+
+// Dynamically match a suggested issue against all currently confirmed
+// Counseling Summary issues, so duplicates are caught even when Conversation B
+// was extracted before Conversation A was confirmed.
+function findSimilarConfirmedIssue(candidate, confirmedRows) {
+  const list = Array.isArray(confirmedRows) ? confirmedRows : [];
+  if (!list.length) return null;
+
+  const candNorm = candidate.normalized_title || normalizeTitle(candidate.title);
+  // 1. Exact normalized-title match always wins.
+  if (candNorm) {
+    for (const c of list) {
+      if (c.id === candidate.id) continue;
+      const cNorm = c.normalized_title || normalizeTitle(c.title);
+      if (cNorm && cNorm === candNorm) {
+        return { target: c, exact: true };
+      }
+    }
+  }
+
+  // 2. Explicit duplicate_of_issue_id captured at extraction time.
+  if (candidate.duplicate_of_issue_id) {
+    const explicit = list.find((c) => c.id === candidate.duplicate_of_issue_id && c.id !== candidate.id);
+    if (explicit) return { target: explicit, exact: false };
+  }
+
+  // 3. High token/CJK-bigram overlap on title.
+  const candTokens = tokenizeForSimilarity(candidate.title);
+  if (candTokens.size < 2) return null;
+  let best = null;
+  let bestScore = 0;
+  for (const c of list) {
+    if (c.id === candidate.id) continue;
+    const cTokens = tokenizeForSimilarity(c.title);
+    if (cTokens.size < 2) continue;
+    let shared = 0;
+    for (const t of candTokens) {
+      if (cTokens.has(t)) shared += 1;
+    }
+    const overlap = shared / Math.min(candTokens.size, cTokens.size);
+    if (overlap >= 0.6 && overlap > bestScore) {
+      bestScore = overlap;
+      best = c;
+    }
+  }
+  return best ? { target: best, exact: false } : null;
+}
+
 function sha256(parts) {
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -86,9 +157,26 @@ function mergeExpressedBy(existing, incoming) {
   return [...byWho.values()].slice(0, 4);
 }
 
-function serializeIssue(row, { duplicateMap = {}, eventMap = {} } = {}) {
+function serializeIssue(row, { duplicateMap = {}, confirmedList = null, eventMap = {} } = {}) {
   const liveEvent = row.source_event_id ? eventMap[row.source_event_id] : null;
-  const dupTarget = row.duplicate_of_issue_id ? duplicateMap[row.duplicate_of_issue_id] : null;
+
+  let dupTarget = null;
+  let isExactDuplicate = false;
+  if (row.status === 'suggested') {
+    if (Array.isArray(confirmedList) && confirmedList.length > 0) {
+      const matched = findSimilarConfirmedIssue(row, confirmedList);
+      if (matched) {
+        dupTarget = matched.target;
+        isExactDuplicate = matched.exact;
+      }
+    } else if (row.duplicate_of_issue_id && duplicateMap[row.duplicate_of_issue_id]) {
+      dupTarget = duplicateMap[row.duplicate_of_issue_id];
+      const normA = row.normalized_title || normalizeTitle(row.title);
+      const normB = dupTarget.normalized_title || normalizeTitle(dupTarget.title);
+      isExactDuplicate = Boolean(normA && normA === normB);
+    }
+  }
+
   const supportingIds = uniqueUuids(row.supporting_event_ids);
   const rawContexts = Array.isArray(row.supporting_contexts) ? row.supporting_contexts : [];
   const supportingConversations = supportingIds.map((evId) => {
@@ -114,7 +202,7 @@ function serializeIssue(row, { duplicateMap = {}, eventMap = {} } = {}) {
     underlyingNeeds: Array.isArray(row.underlying_needs) ? row.underlying_needs : [],
     participantAttributions: Array.isArray(row.participant_attributions) ? row.participant_attributions : [],
     status: row.status,
-    duplicateOfIssueId: row.duplicate_of_issue_id || null,
+    duplicateOfIssueId: dupTarget?.id || row.duplicate_of_issue_id || null,
     duplicateOf: dupTarget
       ? {
           id: dupTarget.id,
@@ -125,6 +213,7 @@ function serializeIssue(row, { duplicateMap = {}, eventMap = {} } = {}) {
             (dupTarget.source_event_id && eventMap[dupTarget.source_event_id]?.title) ||
             dupTarget.source_event_title ||
             '',
+          isExactDuplicate,
         }
       : null,
     supportingEventIds: supportingIds,
@@ -209,6 +298,7 @@ async function loadEventMap(eventIds) {
 // on GET /events/:id/issues for legacy resolved events). Never throws to block
 // conversation completion.
 async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
+  let claimed = false;
   try {
     const evRes = await db.query(`SELECT * FROM events WHERE id = $1`, [eventId]);
     const event = evRes.rows[0];
@@ -279,6 +369,32 @@ async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
       return { status: 'completed', issues: existing.issues, cached: true };
     }
 
+    // Atomic claim: prevents concurrent closure finalization + GET /:id/issues
+    // (or React StrictMode double-mount) from running two parallel extractions
+    // and inserting duplicate suggested issues for the same conversation.
+    const claimRes = await db.query(
+      `UPDATE events
+          SET issue_extraction_status = 'extracting',
+              updated_at = NOW()
+        WHERE id = $1
+          AND status = 'resolved'
+          AND is_private = FALSE
+          AND (
+            $2::boolean = TRUE
+            OR issue_extraction_status IS NULL
+            OR issue_extraction_status = 'failed'
+            OR (issue_extraction_status = 'completed' AND issue_extraction_hash IS DISTINCT FROM $3)
+            OR (issue_extraction_status = 'extracting' AND updated_at < NOW() - INTERVAL '2 minutes')
+          )
+        RETURNING id`,
+      [eventId, force, extractionHash]
+    );
+    if (claimRes.rows.length === 0) {
+      const existing = await listIssuesForEvent(eventId, event.couple_id);
+      return { status: existing.extractionStatus || 'extracting', issues: existing.issues, cached: true };
+    }
+    claimed = true;
+
     // Edge Case 5: short conversation with insufficient context → do not generate speculative issues.
     const humanMessages = messages.filter((m) => !m.isAi);
     const totalHumanChars = humanMessages.reduce((sum, m) => sum + String(m.content || '').trim().length, 0);
@@ -304,15 +420,15 @@ async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
     // and existing/dismissed rows on this event (so dismissed issues are NEVER re-prompted).
     const [confirmedRes, eventIssuesRes, dismissedRes] = await Promise.all([
       db.query(
-        `SELECT id, title, description, source_event_id, source_event_title
+        `SELECT id, title, normalized_title, description, source_event_id, source_event_title
            FROM counseling_issues
           WHERE couple_id = $1 AND status = 'confirmed'
           ORDER BY added_to_summary_at DESC NULLS LAST, created_at DESC
-          LIMIT 30`,
+          LIMIT 50`,
         [event.couple_id]
       ),
       db.query(
-        `SELECT id, title, status, dismissed_fingerprint
+        `SELECT id, title, normalized_title, status, dismissed_fingerprint
            FROM counseling_issues
           WHERE source_event_id = $1 AND couple_id = $2`,
         [eventId, event.couple_id]
@@ -328,7 +444,7 @@ async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
     const confirmedIssues = confirmedRes.rows;
     const dismissedFingerprints = new Set(dismissedRes.rows.map((r) => r.dismissed_fingerprint));
     const existingEventTitles = new Set(
-      eventIssuesRes.rows.map((r) => normalizeTextForHash(r.title))
+      eventIssuesRes.rows.map((r) => r.normalized_title || normalizeTitle(r.title))
     );
 
     const out = await llmService.extractConversationIssues({
@@ -353,7 +469,8 @@ async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
     for (const item of suggestions) {
       const title = String(item.title || '').trim().slice(0, 160);
       if (!title) continue;
-      const normTitle = normalizeTextForHash(title);
+      const normTitle = normalizeTitle(title);
+      if (!normTitle) continue;
       const fp = issueDismissFingerprint(eventId, title);
 
       // Edge Case 7: never re-prompt a dismissed issue or duplicate an existing row for this event.
@@ -361,22 +478,29 @@ async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
         continue;
       }
 
-      const dupId =
+      let dupId =
         item.possible_duplicate_of_id && validConfirmedIds.has(item.possible_duplicate_of_id)
           ? item.possible_duplicate_of_id
           : null;
+      if (!dupId) {
+        const dynamicMatch = findSimilarConfirmedIssue({ title, normalized_title: normTitle }, confirmedIssues);
+        if (dynamicMatch) dupId = dynamicMatch.target.id;
+      }
 
-      await db.query(
+      const ins = await db.query(
         `INSERT INTO counseling_issues (
            couple_id, source_event_id, source_event_title,
-           title, description, context, underlying_needs, participant_attributions,
+           title, normalized_title, description, context, underlying_needs, participant_attributions,
            status, duplicate_of_issue_id, extraction_fingerprint
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'suggested',$9,$10)`,
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'suggested',$10,$11)
+         ON CONFLICT DO NOTHING
+         RETURNING id`,
         [
           event.couple_id,
           eventId,
           String(event.title || '').slice(0, 160),
           title,
+          normTitle,
           String(item.description || '').trim().slice(0, 1000),
           String(item.context || '').trim().slice(0, 1000),
           JSON.stringify(cleanStringArray(item.underlying_needs, 4, 80)),
@@ -386,7 +510,7 @@ async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
         ]
       );
       existingEventTitles.add(normTitle);
-      insertedCount += 1;
+      if (ins.rows.length > 0) insertedCount += 1;
     }
 
     await db.query(
@@ -412,20 +536,22 @@ async function extractIssuesForEvent(eventId, userId, { force = false } = {}) {
     return { status: 'completed', issues: list.issues };
   } catch (err) {
     logWarn('counseling_issues.extract.failed', { eventId, err: err.message });
-    try {
-      await db.query(
-        `UPDATE events SET issue_extraction_status = 'failed' WHERE id = $1 AND issue_extraction_status IS NULL`,
-        [eventId]
-      );
-    } catch {
-      /* ignore secondary failure */
+    if (claimed) {
+      try {
+        await db.query(
+          `UPDATE events SET issue_extraction_status = 'failed' WHERE id = $1 AND issue_extraction_status = 'extracting'`,
+          [eventId]
+        );
+      } catch {
+        /* ignore secondary failure */
+      }
     }
     return { status: 'failed', issues: [] };
   }
 }
 
 async function listIssuesForEvent(eventId, coupleId) {
-  const [evRes, rowsRes] = await Promise.all([
+  const [evRes, rowsRes, confirmedRes] = await Promise.all([
     db.query(`SELECT id, title, created_at, issue_extraction_status, issue_extracted_at FROM events WHERE id = $1`, [eventId]),
     db.query(
       `SELECT * FROM counseling_issues
@@ -433,33 +559,43 @@ async function listIssuesForEvent(eventId, coupleId) {
         ORDER BY created_at ASC`,
       [eventId, coupleId]
     ),
+    db.query(
+      `SELECT id, title, normalized_title, description, source_event_id, source_event_title
+         FROM counseling_issues
+        WHERE couple_id = $1 AND status = 'confirmed'
+        ORDER BY added_to_summary_at DESC NULLS LAST, created_at DESC
+        LIMIT 100`,
+      [coupleId]
+    ),
   ]);
   const ev = evRes.rows[0] || null;
   const rows = rowsRes.rows;
-
-  const dupIds = uniqueUuids(rows.map((r) => r.duplicate_of_issue_id));
-  const dupMap = {};
-  if (dupIds.length) {
-    const dRes = await db.query(
-      `SELECT id, title, description, source_event_id, source_event_title
-         FROM counseling_issues
-        WHERE id = ANY($1::uuid[]) AND couple_id = $2 AND status = 'confirmed'`,
-      [dupIds, coupleId]
-    );
-    for (const d of dRes.rows) dupMap[d.id] = d;
-  }
+  const confirmedList = confirmedRes.rows;
 
   const allEventIds = [
     eventId,
     ...rows.flatMap((r) => r.supporting_event_ids || []),
-    ...Object.values(dupMap).map((d) => d.source_event_id),
+    ...confirmedList.map((d) => d.source_event_id),
   ];
   const eventMap = await loadEventMap(allEventIds);
+
+  // Filter out any stale suggested row that duplicates an already-confirmed row on the SAME event.
+  const confirmedSameEventNorms = new Set(
+    rows
+      .filter((r) => r.status === 'confirmed')
+      .map((r) => r.normalized_title || normalizeTitle(r.title))
+      .filter(Boolean)
+  );
+  const visibleRows = rows.filter((r) => {
+    if (r.status !== 'suggested') return true;
+    const norm = r.normalized_title || normalizeTitle(r.title);
+    return !(norm && confirmedSameEventNorms.has(norm));
+  });
 
   return {
     extractionStatus: ev?.issue_extraction_status || null,
     extractedAt: ev?.issue_extracted_at || null,
-    issues: rows.map((r) => serializeIssue(r, { duplicateMap: dupMap, eventMap })),
+    issues: visibleRows.map((r) => serializeIssue(r, { confirmedList, eventMap })),
   };
 }
 
@@ -672,6 +808,7 @@ async function editIssue(issueId, coupleId, userId, { title, description, contex
   if (!existing) return null;
 
   const nextTitle = title !== undefined ? String(title).trim().slice(0, 160) : existing.title;
+  const nextNormTitle = normalizeTitle(nextTitle);
   const nextDesc = description !== undefined ? String(description).trim().slice(0, 1000) : existing.description;
   const nextContext = context !== undefined ? String(context).trim().slice(0, 1000) : existing.context;
   const nextNeeds = underlyingNeeds !== undefined
@@ -684,16 +821,32 @@ async function editIssue(issueId, coupleId, userId, { title, description, contex
     throw err;
   }
 
+  // Prevent editing a confirmed issue into the exact same title as another confirmed issue.
+  if (existing.status === 'confirmed' && nextNormTitle) {
+    const conflictRes = await db.query(
+      `SELECT id FROM counseling_issues
+        WHERE couple_id = $1 AND status = 'confirmed' AND normalized_title = $2 AND id <> $3
+        LIMIT 1`,
+      [coupleId, nextNormTitle, issueId]
+    );
+    if (conflictRes.rows.length > 0) {
+      const err = new Error('諮商摘要裡已經有相同標題的議題了，請換一個標題或保留既有議題。');
+      err.statusCode = 409;
+      throw err;
+    }
+  }
+
   const updated = (await db.query(
     `UPDATE counseling_issues
         SET title = $3,
-            description = $4,
-            context = $5,
-            underlying_needs = $6,
-            edited_by = $7
+            normalized_title = $4,
+            description = $5,
+            context = $6,
+            underlying_needs = $7,
+            edited_by = $8
       WHERE id = $1 AND couple_id = $2
       RETURNING *`,
-    [issueId, coupleId, nextTitle, nextDesc, nextContext, JSON.stringify(nextNeeds), userId]
+    [issueId, coupleId, nextTitle, nextNormTitle, nextDesc, nextContext, JSON.stringify(nextNeeds), userId]
   )).rows[0];
 
   const eventMap = await loadEventMap([updated.source_event_id, ...(updated.supporting_event_ids || [])]);
@@ -713,13 +866,57 @@ async function confirmIssue(
   const issue = existingRes.rows[0];
   if (!issue) return null;
 
+  // Idempotent: if already confirmed (e.g. confirmed in EventDetail and tapped
+  // again from a stale tab or Counseling Summary), return the existing confirmed row.
+  if (issue.status === 'confirmed' && !mergeIntoIssueId) {
+    const eventMap = await loadEventMap([issue.source_event_id, ...(issue.supporting_event_ids || [])]);
+    return {
+      merged: false,
+      alreadyConfirmed: true,
+      issue: serializeIssue(issue, { eventMap }),
+      patternAnalysis: { updated: 0, created: 0 },
+    };
+  }
+
+  const nextTitle = title !== undefined ? String(title).trim().slice(0, 160) : issue.title;
+  const nextNormTitle = normalizeTitle(nextTitle);
+  const nextDesc = description !== undefined ? String(description).trim().slice(0, 1000) : issue.description;
+  const nextContext = context !== undefined ? String(context).trim().slice(0, 1000) : issue.context;
+  const nextNeeds = underlyingNeeds !== undefined
+    ? cleanStringArray(underlyingNeeds, 4, 80)
+    : issue.underlying_needs;
+
+  if (!mergeIntoIssueId && !nextTitle) {
+    const err = new Error('議題標題不能為空');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Automatic deduplication guard: if another confirmed Counseling Summary issue
+  // already has the exact same normalized title (whether from the same conversation
+  // or another conversation), route cleanly into the merge path so the couple NEVER
+  // ends up with two duplicate copies of the same issue.
+  let effectiveMergeTargetId = mergeIntoIssueId || null;
+  if (!effectiveMergeTargetId && nextNormTitle) {
+    const exactMatchRes = await db.query(
+      `SELECT id FROM counseling_issues
+        WHERE couple_id = $1 AND status = 'confirmed' AND normalized_title = $2 AND id <> $3
+        ORDER BY added_to_summary_at ASC NULLS LAST, created_at ASC
+        LIMIT 1`,
+      [coupleId, nextNormTitle, issue.id]
+    );
+    if (exactMatchRes.rows[0]) {
+      effectiveMergeTargetId = exactMatchRes.rows[0].id;
+    }
+  }
+
   // Duplicate handling path: attach this conversation as supporting context to
   // an existing confirmed Counseling Summary topic instead of duplicating it.
-  if (mergeIntoIssueId) {
+  if (effectiveMergeTargetId) {
     const targetRes = await db.query(
       `SELECT * FROM counseling_issues
         WHERE id = $1 AND couple_id = $2 AND status = 'confirmed'`,
-      [mergeIntoIssueId, coupleId]
+      [effectiveMergeTargetId, coupleId]
     );
     const target = targetRes.rows[0];
     if (!target) {
@@ -728,16 +925,23 @@ async function confirmIssue(
       throw err;
     }
 
-    const nextSupportingIds = uniqueUuids([
-      ...(target.supporting_event_ids || []),
-      ...(issue.source_event_id && issue.source_event_id !== target.source_event_id
-        ? [issue.source_event_id]
-        : []),
-    ]);
+    const sameConversation =
+      Boolean(issue.source_event_id) &&
+      (issue.source_event_id === target.source_event_id ||
+        (Array.isArray(target.supporting_event_ids) && target.supporting_event_ids.includes(issue.source_event_id)));
+
+    const nextSupportingIds = sameConversation
+      ? uniqueUuids(target.supporting_event_ids)
+      : uniqueUuids([
+          ...(target.supporting_event_ids || []),
+          ...(issue.source_event_id ? [issue.source_event_id] : []),
+        ]);
 
     const prevContexts = Array.isArray(target.supporting_contexts) ? target.supporting_contexts : [];
     const contextText = context !== undefined ? String(context).trim().slice(0, 1000) : (issue.context || issue.description || '');
-    const alreadyHasCtx = issue.source_event_id && prevContexts.some((c) => c && c.eventId === issue.source_event_id);
+    const alreadyHasCtx =
+      sameConversation ||
+      (issue.source_event_id && prevContexts.some((c) => c && c.eventId === issue.source_event_id));
     const nextContexts = alreadyHasCtx
       ? prevContexts
       : [
@@ -751,16 +955,19 @@ async function confirmIssue(
         ];
 
     const updatedTarget = await db.transaction(async (client) => {
-      const tRow = (await client.query(
-        `UPDATE counseling_issues
-            SET supporting_event_ids = $3::uuid[],
-                supporting_contexts = $4
-          WHERE id = $1 AND couple_id = $2
-          RETURNING *`,
-        [target.id, coupleId, nextSupportingIds, JSON.stringify(nextContexts)]
-      )).rows[0];
+      const tRow = sameConversation
+        ? target
+        : (await client.query(
+            `UPDATE counseling_issues
+                SET supporting_event_ids = $3::uuid[],
+                    supporting_contexts = $4
+              WHERE id = $1 AND couple_id = $2
+              RETURNING *`,
+            [target.id, coupleId, nextSupportingIds, JSON.stringify(nextContexts)]
+          )).rows[0];
 
-      // Mark the source suggestion as dismissed (merged) so it clears cleanly.
+      // Mark the duplicate suggestion as dismissed (merged) so it disappears from
+      // both EventDetail and Counseling Summary pending suggestions.
       await client.query(
         `UPDATE counseling_issues
             SET status = 'dismissed',
@@ -780,50 +987,63 @@ async function confirmIssue(
       return tRow;
     });
 
-    const patternResult = await runIncrementalPatternAnalysis(coupleId, updatedTarget, userId);
+    const patternResult = sameConversation
+      ? { updated: 0, created: 0 }
+      : await runIncrementalPatternAnalysis(coupleId, updatedTarget, userId);
     const eventMap = await loadEventMap([updatedTarget.source_event_id, ...(updatedTarget.supporting_event_ids || [])]);
     return {
       merged: true,
+      alreadyConfirmed: sameConversation,
       issue: serializeIssue(updatedTarget, { eventMap }),
       patternAnalysis: patternResult,
     };
   }
 
-  // Standard confirm: promote suggestion to confirmed Counseling Summary issue.
-  const nextTitle = title !== undefined ? String(title).trim().slice(0, 160) : issue.title;
-  const nextDesc = description !== undefined ? String(description).trim().slice(0, 1000) : issue.description;
-  const nextContext = context !== undefined ? String(context).trim().slice(0, 1000) : issue.context;
-  const nextNeeds = underlyingNeeds !== undefined
-    ? cleanStringArray(underlyingNeeds, 4, 80)
-    : issue.underlying_needs;
+  // Standard confirm: promote suggestion to confirmed Counseling Summary issue,
+  // and sweep any duplicate suggested rows from the same conversation.
+  const confirmed = await db.transaction(async (client) => {
+    const row = (await client.query(
+      `UPDATE counseling_issues
+          SET title = $3,
+              normalized_title = $4,
+              description = $5,
+              context = $6,
+              underlying_needs = $7,
+              status = 'confirmed',
+              confirmed_by = $8,
+              added_to_summary_at = COALESCE(added_to_summary_at, NOW()),
+              duplicate_of_issue_id = NULL,
+              dismissed_by = NULL,
+              dismissed_at = NULL
+        WHERE id = $1 AND couple_id = $2
+        RETURNING *`,
+      [issueId, coupleId, nextTitle, nextNormTitle, nextDesc, nextContext, JSON.stringify(nextNeeds), userId]
+    )).rows[0];
 
-  if (!nextTitle) {
-    const err = new Error('議題標題不能為空');
-    err.statusCode = 400;
-    throw err;
-  }
+    if (row.source_event_id && nextNormTitle) {
+      await client.query(
+        `UPDATE counseling_issues
+            SET status = 'dismissed',
+                duplicate_of_issue_id = $4,
+                dismissed_by = $5,
+                dismissed_at = NOW()
+          WHERE couple_id = $1
+            AND source_event_id = $2
+            AND normalized_title = $3
+            AND status = 'suggested'
+            AND id <> $4`,
+        [coupleId, row.source_event_id, nextNormTitle, row.id, userId]
+      );
+    }
 
-  const confirmed = (await db.query(
-    `UPDATE counseling_issues
-        SET title = $3,
-            description = $4,
-            context = $5,
-            underlying_needs = $6,
-            status = 'confirmed',
-            confirmed_by = $7,
-            added_to_summary_at = COALESCE(added_to_summary_at, NOW()),
-            duplicate_of_issue_id = NULL,
-            dismissed_by = NULL,
-            dismissed_at = NULL
-      WHERE id = $1 AND couple_id = $2
-      RETURNING *`,
-    [issueId, coupleId, nextTitle, nextDesc, nextContext, JSON.stringify(nextNeeds), userId]
-  )).rows[0];
+    return row;
+  });
 
   const patternResult = await runIncrementalPatternAnalysis(coupleId, confirmed, userId);
   const eventMap = await loadEventMap([confirmed.source_event_id, ...(confirmed.supporting_event_ids || [])]);
   return {
     merged: false,
+    alreadyConfirmed: false,
     issue: serializeIssue(confirmed, { eventMap }),
     patternAnalysis: patternResult,
   };
@@ -1043,17 +1263,25 @@ async function listCounselingSummaryItems(coupleId, { confirmedOnly = false } = 
   ];
   const eventMap = await loadEventMap(allEventIds);
 
-  const dupMap = {};
-  for (const r of issueRows) {
-    if (r.status === 'confirmed') dupMap[r.id] = r;
-  }
+  const confirmedRows = issueRows.filter((r) => r.status === 'confirmed');
+  const confirmedByEventAndNorm = new Set(
+    confirmedRows
+      .filter((r) => r.source_event_id)
+      .map((r) => `${r.source_event_id}::${r.normalized_title || normalizeTitle(r.title)}`)
+  );
 
-  const confirmedIssues = issueRows
-    .filter((r) => r.status === 'confirmed')
-    .map((r) => serializeIssue(r, { duplicateMap: dupMap, eventMap }));
+  const confirmedIssues = confirmedRows.map((r) => serializeIssue(r, { eventMap }));
   const pendingSuggestions = issueRows
-    .filter((r) => r.status === 'suggested')
-    .map((r) => serializeIssue(r, { duplicateMap: dupMap, eventMap }));
+    .filter((r) => {
+      if (r.status !== 'suggested') return false;
+      // Hide any stale duplicate suggestion for an issue already confirmed from the same conversation.
+      if (r.source_event_id) {
+        const key = `${r.source_event_id}::${r.normalized_title || normalizeTitle(r.title)}`;
+        if (confirmedByEventAndNorm.has(key)) return false;
+      }
+      return true;
+    })
+    .map((r) => serializeIssue(r, { confirmedList: confirmedRows, eventMap }));
 
   const patterns = patternRows.map((p) => serializePattern(p, { issueMap, eventMap }));
 
