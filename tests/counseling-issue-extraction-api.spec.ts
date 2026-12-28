@@ -294,4 +294,77 @@ test.describe.serial('Counseling Issue Extraction & Recurring Patterns API (Real
     const ev1StillThere = await ctxA.get(`${API}/events/${event1Id}`);
     expect(ev1StillThere.ok()).toBe(true);
   });
+
+  test('deduplication: re-confirming the same issue or confirming an identical pending suggestion from Counseling Summary never creates duplicates', async () => {
+    // Complete TWO conversations with the same underlying topic BEFORE confirming either.
+    const evA = await createAndCompleteConversation(ctxA, ctxB, {
+      title: '洗碗家務分工爭執 A',
+      summary: '洗碗和打掃家務分工沒有共識，一方覺得長期承擔太多責任。',
+      openingMessage: '每天都是我在洗碗和打掃家務，分工不公平讓我很累。',
+      partnerReply: '我也忙了一整天，不是故意不做家務的。',
+      tags: ['家務'],
+      emotions: ['委屈'],
+    });
+    const evB = await createAndCompleteConversation(ctxA, ctxB, {
+      title: '打掃家務責任爭執 B',
+      summary: '家務整理與責任分工又沒有先講好，彼此累積不滿。',
+      openingMessage: '家務整理和洗碗責任每次都落在我身上，覺得很不公平。',
+      partnerReply: '好，我承認這次確實沒有分配好家務。',
+      tags: ['家務'],
+      emotions: ['委屈'],
+    });
+
+    // Concurrent re-extract calls must NOT produce duplicate suggested rows on evA
+    await Promise.all([
+      ctxA.post(`${API}/events/${evA}/issues/extract`),
+      ctxA.post(`${API}/events/${evA}/issues/extract`),
+    ]);
+
+    const issuesA = (await (await ctxA.get(`${API}/events/${evA}/issues`)).json()).issues;
+    const issuesB = (await (await ctxA.get(`${API}/events/${evB}/issues`)).json()).issues;
+    const householdA = issuesA.find((i: { title: string }) => i.title.includes('家務'));
+    const householdB = issuesB.find((i: { title: string }) => i.title.includes('家務'));
+    expect(householdA).toBeTruthy();
+    expect(householdB).toBeTruthy();
+    expect(householdA.title).toBe(householdB.title);
+    // Ensure only 1 suggested row with that title on evA
+    expect(issuesA.filter((i: { title: string }) => i.title === householdA.title).length).toBe(1);
+
+    // 1. User confirms householdA from inside the conversation (EventDetail)
+    const confirmARes = await ctxA.post(`${API}/events/counseling-issues/${householdA.id}/confirm`, { data: {} });
+    expect(confirmARes.ok()).toBe(true);
+    const confirmABody = await confirmARes.json();
+    expect(confirmABody.merged).toBe(false);
+    expect(confirmABody.alreadyConfirmed).toBe(false);
+
+    // 2. Re-confirming the exact same issue ID is idempotent (no duplicate created)
+    const reconfirmRes = await ctxA.post(`${API}/events/counseling-issues/${householdA.id}/confirm`, { data: {} });
+    expect(reconfirmRes.ok()).toBe(true);
+    const reconfirmBody = await reconfirmRes.json();
+    expect(reconfirmBody.alreadyConfirmed).toBe(true);
+
+    // 3. In Counseling Summary, householdB is now dynamically flagged as an exact duplicate of householdA
+    const summaryBeforeB = await (await ctxA.get(`${API}/events/counseling-summary/items`)).json();
+    const pendingB = summaryBeforeB.pendingSuggestions.find((i: { id: string }) => i.id === householdB.id);
+    expect(pendingB).toBeTruthy();
+    expect(pendingB.duplicateOf?.id).toBe(householdA.id);
+    expect(pendingB.duplicateOf?.isExactDuplicate).toBe(true);
+
+    // 4. Even if confirm is called on householdB WITHOUT mergeIntoIssueId, the server
+    //    auto-merges it into householdA as supporting context instead of creating a duplicate!
+    const confirmBRes = await ctxA.post(`${API}/events/counseling-issues/${householdB.id}/confirm`, { data: {} });
+    expect(confirmBRes.ok()).toBe(true);
+    const confirmBBody = await confirmBRes.json();
+    expect(confirmBBody.merged).toBe(true);
+    expect(confirmBBody.issue.id).toBe(householdA.id);
+    expect(confirmBBody.issue.supportingEventIds).toContain(evB);
+
+    // Verify Counseling Summary has ONLY ONE confirmed issue with that title,
+    // and householdB is cleared from pendingSuggestions!
+    const summaryAfterB = await (await ctxA.get(`${API}/events/counseling-summary/items`)).json();
+    const matchingConfirmed = summaryAfterB.confirmedIssues.filter((i: { title: string }) => i.title === householdA.title);
+    expect(matchingConfirmed.length).toBe(1);
+    expect(matchingConfirmed[0].supportingEventIds).toContain(evB);
+    expect(summaryAfterB.pendingSuggestions.some((i: { id: string }) => i.id === householdB.id)).toBe(false);
+  });
 });

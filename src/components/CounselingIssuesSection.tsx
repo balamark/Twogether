@@ -146,14 +146,30 @@ const CounselingIssuesSection: React.FC<Props> = ({
   const confirmPendingIssue = async (iss: CounselingIssue, mergeIntoIssueId?: string | null) => {
     setBusyId(iss.id);
     try {
-      await apiService.confirmCounselingIssue(iss.id, mergeIntoIssueId ? { mergeIntoIssueId } : {});
+      const res = await apiService.confirmCounselingIssue(iss.id, mergeIntoIssueId ? { mergeIntoIssueId } : {});
       await onRefresh();
-      showNotification({
-        type: 'success',
-        title: mergeIntoIssueId ? tr('已併入既有議題', 'Added as supporting context') : tr('已加入諮商摘要', 'Added to Counseling Summary'),
-        message: tr('這個議題已整理進你們的諮商準備清單', 'Updated your counseling preparation summary'),
-        duration: 3000,
-      });
+      if (res.alreadyConfirmed) {
+        showNotification({
+          type: 'info',
+          title: tr('議題已在諮商摘要中', 'Already in Counseling Summary'),
+          message: tr('這個議題已經加入諮商摘要了，不會重複建立。', 'This topic is already in your Counseling Summary — no duplicate created.'),
+          duration: 3000,
+        });
+      } else if (res.merged) {
+        showNotification({
+          type: 'success',
+          title: tr('已併入既有議題', 'Added as supporting context'),
+          message: tr('諮商摘要裡已有相同／相似議題，已將這次對話脈絡併入，不重複建立項目。', 'Attached this conversation as supporting context without creating a duplicate.'),
+          duration: 3500,
+        });
+      } else {
+        showNotification({
+          type: 'success',
+          title: tr('已加入諮商摘要', 'Added to Counseling Summary'),
+          message: tr('這個議題已整理進你們的諮商準備清單', 'Updated your counseling preparation summary'),
+          duration: 3000,
+        });
+      }
     } catch (err) {
       showNotification({
         type: 'error',
@@ -467,35 +483,55 @@ const CounselingIssuesSection: React.FC<Props> = ({
           {pendingOpen && (
             <div className="space-y-2">
               {pendingSuggestions.map((iss) => (
-                <div key={iss.id} className="rounded-lg border border-petal-rule bg-white p-3 space-y-1.5">
+                <div key={iss.id} className="rounded-lg border border-petal-rule bg-white p-3 space-y-2" data-testid="counseling-pending-suggestion-card">
                   <div className="font-body text-sm font-medium text-petal-ink">{iss.title}</div>
                   {iss.description && <p className="font-body text-xs text-petal-ink-soft">{iss.description}</p>}
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {renderEventLink(iss.sourceEventId, iss.sourceEventTitle, `pend-${iss.id}`)}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {iss.duplicateOf && (
+                    <div
+                      data-testid="pending-suggestion-duplicate-notice"
+                      className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-2 font-body text-xs text-amber-900 leading-relaxed"
+                    >
+                      <span className="font-medium">
+                        {iss.duplicateOf.isExactDuplicate
+                          ? tr('諮商摘要裡已有相同議題：', 'Already in Counseling Summary: ')
+                          : tr('諮商摘要裡已有相似議題：', 'Similar topic already in Counseling Summary: ')}
+                      </span>
+                      「{iss.duplicateOf.title}」
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     {iss.duplicateOf && (
                       <button
                         type="button"
                         disabled={busyId === iss.id}
                         onClick={() => confirmPendingIssue(iss, iss.duplicateOf!.id)}
-                        className="rounded-full bg-amber-700 text-white font-body text-xs px-3 py-1"
+                        data-testid="pending-suggestion-merge"
+                        className="rounded-full bg-amber-700 text-white font-body text-xs font-medium px-3 py-1 hover:opacity-90 disabled:opacity-50"
                       >
-                        {tr('併入既有議題', 'Merge into existing')}
+                        {tr('併入既有議題作為補充脈絡', 'Merge into existing')}
+                      </button>
+                    )}
+                    {!iss.duplicateOf?.isExactDuplicate && (
+                      <button
+                        type="button"
+                        disabled={busyId === iss.id}
+                        onClick={() => confirmPendingIssue(iss)}
+                        data-testid="pending-suggestion-confirm"
+                        className="rounded-full bg-petal-rose-deep text-white font-body text-xs px-3 py-1 hover:opacity-90 disabled:opacity-50"
+                      >
+                        {iss.duplicateOf
+                          ? tr('仍另建獨立議題', 'Add as separate topic')
+                          : tr('加入諮商摘要', 'Add to summary')}
                       </button>
                     )}
                     <button
                       type="button"
                       disabled={busyId === iss.id}
-                      onClick={() => confirmPendingIssue(iss)}
-                      className="rounded-full bg-petal-rose-deep text-white font-body text-xs px-3 py-1"
-                    >
-                      {tr('加入諮商摘要', 'Add to summary')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === iss.id}
                       onClick={() => dismissIssue(iss.id)}
+                      data-testid="pending-suggestion-dismiss"
                       className="font-body text-xs text-petal-muted hover:text-petal-ink px-2 py-1"
                     >
                       {tr('略過', 'Dismiss')}

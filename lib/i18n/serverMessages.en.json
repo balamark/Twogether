@@ -1,6 +1,7 @@
 {
 "exact": {
 "無法載入諮商摘要議題，請稍後再試": "Couldn't load Counseling Summary topics right now. Please try again in a moment.",
+"諮商摘要裡已經有相同標題的議題了，請換一個標題或保留既有議題。": "A topic with this exact title is already in your Counseling Summary. Choose a different title or keep the existing topic.",
 "尚未配對伴侶": "Not paired with a partner yet",
 "找不到這個議題": "Couldn't find this topic",
 "無法更新議題，請稍後再試": "Couldn't update this topic. Please try again in a moment.",
