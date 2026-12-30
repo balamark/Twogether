@@ -33,8 +33,8 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
   const [editDescription, setEditDescription] = useState('');
   const [editContext, setEditContext] = useState('');
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await apiService.getEventIssues(eventId);
       setExtractionStatus(res.extractionStatus);
@@ -43,13 +43,33 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
       // Non-blocking: a resolved conversation should still render cleanly.
       setExtractionStatus('failed');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [eventId]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // If automatic post-completion extraction is still running in the background,
+  // re-check quietly once it settles instead of starting a duplicate extraction.
+  useEffect(() => {
+    if (extractionStatus !== 'extracting') return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (attempts > 4) {
+        window.clearInterval(timer);
+        return;
+      }
+      load(true);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [extractionStatus, load]);
+
+  const notifyCounselingSummaryUpdated = () => {
+    window.dispatchEvent(new CustomEvent('twogether:counseling-issues-updated'));
+  };
 
   const handleRetry = async () => {
     setRetrying(true);
@@ -106,6 +126,7 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
       });
       setIssues((prev) => prev.map((i) => (i.id === issueId ? updated : i)));
       cancelEdit();
+      notifyCounselingSummaryUpdated();
       showNotification({
         type: 'success',
         title: tr('已更新議題內容', 'Topic updated'),
@@ -143,8 +164,19 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
 
       const res = await apiService.confirmCounselingIssue(issue.id, payload);
       if (isEditingThis) cancelEdit();
+      notifyCounselingSummaryUpdated();
 
-      if (res.merged) {
+      if (res.alreadyConfirmed) {
+        setIssues((prev) =>
+          prev.map((i) => (i.id === issue.id ? { ...i, status: res.merged ? ('dismissed' as const) : ('confirmed' as const) } : i))
+        );
+        showNotification({
+          type: 'info',
+          title: tr('議題已在諮商摘要中', 'Already in Counseling Summary'),
+          message: tr('這個議題已經加入諮商摘要了，不會重複建立。', 'This topic is already in your Counseling Summary — no duplicate created.'),
+          duration: 3000,
+        });
+      } else if (res.merged) {
         // Merged into an existing Counseling Summary issue: clear suggestion card.
         setIssues((prev) =>
           prev.map((i) => (i.id === issue.id ? { ...i, status: 'dismissed' as const } : i))
@@ -182,6 +214,7 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
       const updated = await apiService.dismissCounselingIssue(issueId);
       setIssues((prev) => prev.map((i) => (i.id === issueId ? updated : i)));
       if (editingId === issueId) cancelEdit();
+      notifyCounselingSummaryUpdated();
     } catch (err) {
       showNotification({
         type: 'error',
@@ -398,7 +431,9 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
                       >
                         <div className="font-body text-xs text-amber-900 leading-relaxed">
                           <span className="font-medium">
-                            {tr('諮商摘要裡已有相似議題：', 'Similar topic already in Counseling Summary: ')}
+                            {issue.duplicateOf.isExactDuplicate
+                              ? tr('諮商摘要裡已有相同議題：', 'This exact topic is already in Counseling Summary: ')
+                              : tr('諮商摘要裡已有相似議題：', 'Similar topic already in Counseling Summary: ')}
                           </span>
                           「{issue.duplicateOf.title}」
                         </div>
@@ -419,18 +454,20 @@ const SuggestedIssuesPanel: React.FC<Props> = ({ eventId, showNotification }) =>
 
                     {/* Card actions: Add to Counseling Summary / Edit / Dismiss */}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleConfirm(issue)}
-                        data-testid="suggested-issue-confirm"
-                        className="inline-flex items-center gap-1.5 rounded-full bg-petal-rose-deep text-white font-body text-xs font-medium px-3.5 py-1.5 shadow-sm hover:opacity-90 disabled:opacity-50"
-                      >
-                        {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
-                        {issue.duplicateOf
-                          ? tr('仍另建獨立議題', 'Add as separate topic')
-                          : tr('加入諮商摘要', 'Add to Counseling Summary')}
-                      </button>
+                      {!issue.duplicateOf?.isExactDuplicate && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleConfirm(issue)}
+                          data-testid="suggested-issue-confirm"
+                          className="inline-flex items-center gap-1.5 rounded-full bg-petal-rose-deep text-white font-body text-xs font-medium px-3.5 py-1.5 shadow-sm hover:opacity-90 disabled:opacity-50"
+                        >
+                          {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+                          {issue.duplicateOf
+                            ? tr('仍另建獨立議題', 'Add as separate topic')
+                            : tr('加入諮商摘要', 'Add to Counseling Summary')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}

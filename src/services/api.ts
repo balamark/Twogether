@@ -1380,6 +1380,7 @@ export interface CounselingIssue {
     description: string;
     sourceEventId: string | null;
     sourceEventTitle: string;
+    isExactDuplicate?: boolean;
   } | null;
   supportingEventIds: string[];
   supportingConversations: SupportingConversation[];
@@ -5898,11 +5899,12 @@ class ApiService {
       underlyingNeeds?: string[];
       mergeIntoIssueId?: string | null;
     }
-  ): Promise<{ merged: boolean; issue: CounselingIssue }> {
+  ): Promise<{ merged: boolean; alreadyConfirmed?: boolean; issue: CounselingIssue }> {
     try {
       const response = await apiClient.post(`/events/counseling-issues/${issueId}/confirm`, payload ?? {}, { timeout: AI_TIMEOUT });
       return {
         merged: response.data?.merged === true,
+        alreadyConfirmed: response.data?.alreadyConfirmed === true,
         issue: response.data.issue as CounselingIssue,
       };
     } catch (error: unknown) {
