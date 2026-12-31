@@ -691,6 +691,12 @@ const SettingsView: React.FC<SettingsViewProps> = ({
 
       const coupleResult = await apiService.getCouple();
 
+      const resolvedPartnerNickname = authState.user
+        ? (coupleResult.user1Nickname !== authState.user.nickname
+            ? coupleResult.user1Nickname
+            : coupleResult.user2Nickname)
+        : acceptResult.couple?.partnerNickname;
+
       if (authState.user && onAuthStateUpdate) {
         if (coupleResult.user1Nickname && coupleResult.user2Nickname) {
           const updatedNicknames = {
@@ -707,9 +713,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({
           user: {
             ...authState.user,
             partnerId: coupleResult.id,
-            partnerNickname: coupleResult.user1Nickname !== authState.user.nickname
-              ? coupleResult.user1Nickname
-              : coupleResult.user2Nickname
+            partnerNickname: resolvedPartnerNickname
           }
         };
 
@@ -722,7 +726,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({
         title: tr('配對成功！', 'Paired!'),
         message: acceptResult.autoResolved
           ? tr('配對成功，我們已自動處理重複邀請', 'Paired! We took care of duplicate invitations automatically')
-          : tr(`您現在已經與 ${authState.user?.partnerNickname || '伴侶'} 連結`, `You're now connected with ${authState.user?.partnerNickname || 'your partner'}`),
+          : tr(`您現在已經與 ${resolvedPartnerNickname || '伴侶'} 連結`, `You're now connected with ${resolvedPartnerNickname || 'your partner'}`),
         duration: 8000
       });
       setPairingCode('');

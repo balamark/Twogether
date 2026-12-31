@@ -59,6 +59,10 @@ const PairingInvitationHandler: React.FC<PairingInvitationHandlerProps> = ({
       setError(null);
 
       const response = await apiService.getPairingInvitation(token);
+      if (!response?.invitation) {
+        setError(tr('無法載入邀請詳情', 'Couldn\'t load the invitation details'));
+        return;
+      }
       setInvitation(response.invitation);
 
       if (response.invitation.isExpired) {

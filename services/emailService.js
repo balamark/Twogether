@@ -1431,6 +1431,77 @@ class EmailService {
       logError('Failed to send script share email', { kind: 'script_share', ...smtpErrorFields(error) });
     }
   }
+
+  // Real-time alert to the site operator when a user fails to sign up or log in.
+  async sendAdminAuthAlert({
+    recipientEmail,
+    eventType,
+    reason,
+    reasonLabel,
+    httpStatus,
+    emailMasked,
+    ip,
+    userAgent,
+    occurredAt,
+  }) {
+    if (!this.isConfigured() || !recipientEmail) return;
+
+    const flowName = eventType === 'register' ? '建立帳號（Sign-up）' : '使用者登入（Login）';
+    const levelTag = httpStatus >= 500 ? '🚨 CRITICAL' : '⚠️ ALERT';
+    const adminUrl = `${this._appBaseUrl()}/admin`;
+
+    const safeFlow = this._escape(flowName);
+    const safeReason = this._escape(reasonLabel || reason || 'unknown');
+    const safeCode = this._escape(String(httpStatus || ''));
+    const safeEmail = this._escape(emailMasked || '未提供');
+    const safeIp = this._escape(ip || 'unknown');
+    const safeUa = this._escape((userAgent || '').slice(0, 180) || 'unknown');
+    const safeTime = this._escape(occurredAt || new Date().toISOString());
+
+    const bodyHtml = `
+      <p>偵測到一筆 <strong>${safeFlow}</strong> 失敗事件，可能影響有興趣的使用者完成登入或開始使用 Twogether：</p>
+      <div class="quote">
+        <div><strong>流程：</strong>${safeFlow}</div>
+        <div><strong>失敗原因：</strong>${safeReason}（HTTP ${safeCode}）</div>
+        <div><strong>帳號（遮罩）：</strong>${safeEmail}</div>
+        <div><strong>來源 IP：</strong>${safeIp}</div>
+        <div><strong>時間（UTC）：</strong>${safeTime}</div>
+        <div><strong>裝置：</strong>${safeUa}</div>
+      </div>
+      <p style="color:#636e72;font-size:14px;">請前往管理員後台查看即時轉換率與完整失敗紀錄。</p>
+    `;
+
+    const html = this._activityEmailHtml({
+      headerEmoji: httpStatus >= 500 ? '🚨' : '⚠️',
+      headerTitle: `${flowName}失敗警示`,
+      headerSubtitle: `${reasonLabel || reason}（HTTP ${httpStatus}）`,
+      bodyHtml,
+      ctaLabel: '前往 /admin 查看轉換率與警示',
+      ctaUrl: adminUrl,
+    });
+
+    const text = [
+      `${levelTag} Twogether ${flowName}失敗警示`,
+      `流程：${flowName}`,
+      `原因：${reasonLabel || reason} (HTTP ${httpStatus})`,
+      `帳號（遮罩）：${emailMasked || '未提供'}`,
+      `IP：${ip || 'unknown'}`,
+      `時間：${occurredAt || new Date().toISOString()}`,
+      `裝置：${(userAgent || '').slice(0, 180) || 'unknown'}`,
+      '',
+      `查看後台：${adminUrl}`,
+    ].join('\n');
+
+    await this._send({
+      from: this._from(),
+      replyTo: this._replyTo(),
+      to: recipientEmail,
+      subject: `${levelTag} Twogether ${flowName}失敗：${reasonLabel || reason}`,
+      text,
+      html,
+    });
+    logInfo('Admin auth alert email sent', { kind: 'admin_auth_alert', eventType, reason, httpStatus });
+  }
 }
 
 module.exports = new EmailService();

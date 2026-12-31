@@ -1452,10 +1452,17 @@ const LoveTimeApp = () => {
   };
 
   // Pairing invitation handlers
+  const clearPairingPathname = () => {
+    if (window.location.pathname.startsWith('/pairing')) {
+      window.history.replaceState(window.history.state, document.title, '/');
+    }
+  };
+
   const handlePairingInvitationAccepted = () => {
     setShowPairingInvitation(false);
     setPairingInvitationToken(null);
     sessionStorage.removeItem('pairingInviteToken');
+    clearPairingPathname();
 
     // Refresh auth state to get updated couple information
     if (authState.isAuthenticated) {
@@ -1468,12 +1475,14 @@ const LoveTimeApp = () => {
     setShowPairingInvitation(false);
     setPairingInvitationToken(null);
     sessionStorage.removeItem('pairingInviteToken');
+    clearPairingPathname();
   };
 
   const handlePairingInvitationClosed = () => {
     setShowPairingInvitation(false);
     setPairingInvitationToken(null);
     sessionStorage.removeItem('pairingInviteToken');
+    clearPairingPathname();
   };
 
   // Coin activities configuration

@@ -977,7 +977,10 @@ export const PUBLIC_GETS: RegExp[] = [
   /^\/playbooks$/,
   /^\/playbooks\/(?!me$)[a-z0-9-]+$/,
   // A pairing-invite lookup is public: the invitee hasn't signed up yet.
+  // Support both the legacy (/invitation/:token) and current (/:token) routes
+  // while keeping /my-invitations in the local guest mock.
   /^\/pairing-requests\/invitation\/[^/]+$/,
+  /^\/pairing-requests\/(?!my-invitations$)[^/]+$/,
 ];
 
 export { iso as _iso };

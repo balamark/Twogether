@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { useScrollLock } from '../hooks/useScrollLock';
 import { apiService } from '../services/api';
@@ -32,6 +32,39 @@ const AuthModal = ({
   const [isLoading, setIsLoading] = useState(false);
   useScrollLock(true);
 
+  // Record auth modal open for the /admin signup/login conversion funnel.
+  useEffect(() => {
+    let sessionId: string | undefined;
+    try {
+      sessionId = sessionStorage.getItem('tw_track_session') || undefined;
+      if (!sessionId && typeof crypto !== 'undefined' && crypto.randomUUID) {
+        sessionId = crypto.randomUUID();
+        sessionStorage.setItem('tw_track_session', sessionId);
+      }
+    } catch {
+      // sessionStorage disabled (private mode) — IP fallback on backend
+    }
+    fetch('/api/track/auth-modal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'login', session_id: sessionId }),
+      keepalive: true,
+    }).catch(() => {});
+  }, []);
+
+  const reportClientAuthFailure = (flow: 'login' | 'register', reason: string) => {
+    fetch('/api/track/client-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        level: 'warn',
+        event: `auth.${flow}.client_validation_failed`,
+        data: { flow, reason },
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  };
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
@@ -50,6 +83,7 @@ const AuthModal = ({
       if (authMode === 'login') {
         // Validate login form
         if (!emailValue) {
+          reportClientAuthFailure('login', 'missing_email');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -60,6 +94,7 @@ const AuthModal = ({
           return;
         }
         if (!passwordValue) {
+          reportClientAuthFailure('login', 'missing_password');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -72,6 +107,7 @@ const AuthModal = ({
         // Basic email validation
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         if (!emailRegex.test(emailValue)) {
+          reportClientAuthFailure('login', 'invalid_email_format');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -83,6 +119,7 @@ const AuthModal = ({
         }
         // Password length validation
         if (passwordValue.length < 6) {
+          reportClientAuthFailure('login', 'password_too_short');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -96,6 +133,7 @@ const AuthModal = ({
       } else if (authMode === 'register') {
         // Validate registration form
         if (!emailValue) {
+          reportClientAuthFailure('register', 'missing_email');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -106,6 +144,7 @@ const AuthModal = ({
           return;
         }
         if (!nicknameValue) {
+          reportClientAuthFailure('register', 'missing_nickname');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -116,6 +155,7 @@ const AuthModal = ({
           return;
         }
         if (!passwordValue) {
+          reportClientAuthFailure('register', 'missing_password');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -128,6 +168,7 @@ const AuthModal = ({
         // Basic email validation
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         if (!emailRegex.test(emailValue)) {
+          reportClientAuthFailure('register', 'invalid_email_format');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -139,6 +180,7 @@ const AuthModal = ({
         }
         // Nickname length validation
         if (nicknameValue.length < 2 || nicknameValue.length > 50) {
+          reportClientAuthFailure('register', 'invalid_nickname_length');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -150,6 +192,7 @@ const AuthModal = ({
         }
         // Password length validation
         if (passwordValue.length < 6) {
+          reportClientAuthFailure('register', 'password_too_short');
           showNotification({
             type: 'error',
             title: tr('驗證錯誤', 'Check your input'),
@@ -160,6 +203,7 @@ const AuthModal = ({
           return;
         }
         if (passwordValue !== confirmPasswordValue) {
+          reportClientAuthFailure('register', 'password_mismatch');
           showNotification({
             type: 'error',
             title: tr('密碼不匹配', 'Passwords don\'t match'),
@@ -558,15 +602,26 @@ const AuthModal = ({
             </button>
           )}
           {authMode === 'partner' && (
-            <button
-              onClick={() => setAuthMode('login')}
-              disabled={isLoading}
-              className={`text-pink-600 hover:text-pink-700 text-sm block w-full ${
-                isLoading ? 'opacity-50 cursor-not-allowed' : ''
-              }`}
-            >
-              {tr('還沒帳號？立即註冊', 'No account yet? Sign up')}
-            </button>
+            <>
+              <button
+                onClick={() => setAuthMode('register')}
+                disabled={isLoading}
+                className={`text-pink-600 hover:text-pink-700 text-sm block w-full ${
+                  isLoading ? 'opacity-50 cursor-not-allowed' : ''
+                }`}
+              >
+                {tr('還沒帳號？立即註冊', 'No account yet? Sign up')}
+              </button>
+              <button
+                onClick={() => setAuthMode('login')}
+                disabled={isLoading}
+                className={`text-petal-muted hover:text-petal-ink text-sm block w-full ${
+                  isLoading ? 'opacity-50 cursor-not-allowed' : ''
+                }`}
+              >
+                {tr('← 返回登入', '← Back to sign in')}
+              </button>
+            </>
           )}
         </div>
       </div>

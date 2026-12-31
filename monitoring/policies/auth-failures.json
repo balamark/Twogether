@@ -1,0 +1,27 @@
+{
+  "displayName": "Twogether: user sign-up or login failure",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "A user failed to sign up (`auth.register.failed`) or log in (`auth.login.failed`) on Twogether.\n\n- Flow: `${log.extracted_label.event_type}`\n- Reason: `${log.extracted_label.reason}`\n- HTTP status: `${log.extracted_label.http_status}`\n\nCheck https://twogether.fun/admin (漏斗 → 註冊與登入轉換率 & 最近失敗紀錄) and Cloud Logging (`jsonPayload.authAlert=true`) to make sure interested users aren't getting blocked. Re-run or edit this policy with `scripts/setup-monitoring.sh`."
+  },
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "Sign-up or login failure logged",
+      "conditionMatchedLog": {
+        "filter": "jsonPayload.authAlert=true AND (jsonPayload.event=\"auth.register.failed\" OR jsonPayload.event=\"auth.login.failed\")",
+        "labelExtractors": {
+          "event_type": "EXTRACT(jsonPayload.eventType)",
+          "reason": "EXTRACT(jsonPayload.reason)",
+          "http_status": "EXTRACT(jsonPayload.httpStatus)"
+        }
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": { "period": "300s" },
+    "autoClose": "1800s"
+  },
+  "notificationChannels": ["__CHANNEL__"],
+  "severity": "WARNING"
+}
