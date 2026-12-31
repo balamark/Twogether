@@ -29,6 +29,7 @@ const TRUNCATE_TABLES = [
   'wall_posts',
   'events',
   'couples',
+  'auth_events',
 ];
 
 export default async function globalTeardown() {

@@ -495,6 +495,72 @@ class TestRunner {
 
       console.log(`   ✅ Complete couple verified: ${couple.user1_nickname} & ${couple.user2_nickname}`);
     });
+
+    // Also test the email-invitation link flow (/api/pairing-requests → accept/:token)
+    await this.test('Partner Join via Pairing Invitation Token Flow', async () => {
+      const originalToken = this.authToken;
+      const stamp = Date.now();
+      const inviter = {
+        email: `inviter_${stamp}@example.com`,
+        nickname: `Inviter_${stamp}`,
+        password: 'TestPassword123!'
+      };
+      const invitee = {
+        email: `invitee_${stamp}@example.com`,
+        nickname: `Invitee_${stamp}`,
+        password: 'TestPassword123!'
+      };
+
+      try {
+        this.authToken = null;
+        const regA = await this.makeRequest('POST', '/auth/register', inviter);
+        this.assertStatus(regA, 201, 'Inviter registration should succeed');
+        const tokenA = regA.data.token;
+        this.extraCleanupUsers = this.extraCleanupUsers || [];
+        this.extraCleanupUsers.push({ ...inviter, token: tokenA });
+
+        // Inviter sends an email pairing invitation
+        this.authToken = tokenA;
+        const inviteRes = await this.makeRequest('POST', '/pairing-requests', {
+          recipientEmail: invitee.email,
+          message: '一起記錄我們的每一天',
+          type: 'email'
+        });
+        this.assertStatus(inviteRes, 201, 'Sending pairing invitation should succeed');
+        const inviteToken = inviteRes.data.invitation?.token;
+        this.assertTrue(!!inviteToken, 'Invitation should include a token');
+
+        // Invitee views the invitation while logged out
+        this.authToken = null;
+        const viewRes = await this.makeRequest('GET', `/pairing-requests/${inviteToken}`);
+        this.assertStatus(viewRes, 200, 'Viewing invitation details should succeed');
+        this.assertEqual(viewRes.data.invitation.senderNickname, inviter.nickname, 'Invitation should name the inviter');
+
+        // Accepting while unauthenticated returns requiresAuth: true
+        const unauthedAccept = await this.makeRequest('POST', `/pairing-requests/accept/${inviteToken}`);
+        this.assertStatus(unauthedAccept, 200, 'Unauthenticated accept should respond 200 with requiresAuth');
+        this.assertEqual(unauthedAccept.data.requiresAuth, true, 'Unauthenticated accept should require auth');
+
+        // Invitee signs up as a brand-new user and accepts the invitation
+        const regB = await this.makeRequest('POST', '/auth/register', invitee);
+        this.assertStatus(regB, 201, 'Invitee registration should succeed');
+        const tokenB = regB.data.token;
+        this.extraCleanupUsers.push({ ...invitee, token: tokenB });
+
+        this.authToken = tokenB;
+        const acceptRes = await this.makeRequest('POST', `/pairing-requests/accept/${inviteToken}`);
+        this.assertStatus(acceptRes, 200, 'Accepting pairing invitation should succeed');
+        this.assertEqual(acceptRes.data.couple.partnerNickname, inviter.nickname, 'Partner nickname should match inviter');
+
+        // Inviter now sees a complete couple
+        this.authToken = tokenA;
+        const coupleRes = await this.makeRequest('GET', '/couples');
+        this.assertStatus(coupleRes, 200, 'Inviter get couple should succeed');
+        this.assertEqual(coupleRes.data.couple.is_complete, true, 'Couple should be complete after invite accept');
+      } finally {
+        this.authToken = originalToken;
+      }
+    });
   }
 
   async testIntimacyRequests() {
@@ -987,6 +1053,17 @@ class TestRunner {
         token: this.partnerToken,
         userId: null // We don't store partner user ID, but we can delete by email
       });
+    }
+
+    if (Array.isArray(this.extraCleanupUsers)) {
+      for (const u of this.extraCleanupUsers) {
+        usersToCleanup.push({
+          email: u.email,
+          nickname: u.nickname,
+          token: u.token,
+          userId: null
+        });
+      }
     }
 
     for (const user of usersToCleanup) {

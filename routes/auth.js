@@ -11,6 +11,7 @@ const { TIMEZONE_VALUES } = require('../lib/timezone-options');
 const { isValidCompanionId, getCompanion } = require('../lib/aiCompanions');
 const emailService = require('../services/emailService');
 const { renderEmailPage } = require('../lib/emailPage');
+const { maskEmail, notifyAuthFailure } = require('../services/authAlertService');
 
 const router = express.Router();
 
@@ -21,6 +22,52 @@ const makeToken = () => crypto.randomBytes(32).toString('hex');
 const escapeHtml = (s = '') => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+// Record signup/login outcomes into auth_events for the /admin conversion funnel.
+// Every failure also emits a structured Cloud Logging entry (authAlert: true)
+// and triggers the real-time admin alert service when configured.
+// Best-effort: never blocks or fails an auth request if analytics insert errors.
+async function recordAuthEvent({
+  eventType,
+  outcome,
+  httpStatus = null,
+  errorReason = null,
+  userId = null,
+  email = null,
+  ip = null,
+  userAgent = null,
+  details = null,
+}) {
+  let emailMasked = maskEmail(email);
+  let safeUa = typeof userAgent === 'string' ? userAgent.slice(0, 256) : null;
+  let alertSent = false;
+
+  if (outcome === 'failure') {
+    const alertResult = notifyAuthFailure({
+      eventType,
+      reason: errorReason || 'unknown',
+      httpStatus: httpStatus || 500,
+      email,
+      userId,
+      ip,
+      userAgent: safeUa,
+      details,
+    });
+    alertSent = alertResult.alertSent;
+    emailMasked = alertResult.emailMasked;
+    safeUa = alertResult.userAgent;
+  }
+
+  try {
+    await db.query(
+      `INSERT INTO auth_events (event_type, outcome, http_status, error_reason, user_id, ip, email_masked, user_agent, alert_sent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [eventType, outcome, httpStatus, errorReason, userId, ip || null, emailMasked, safeUa, alertSent]
+    );
+  } catch (err) {
+    logError('auth_events insert failed', { err: err.message, eventType, outcome });
+  }
+}
 
 // Register new user
 router.post('/register', [
@@ -34,10 +81,23 @@ router.post('/register', [
     .isLength({ min: 6 })
     .withMessage('密碼至少需要6個字符')
 ], async (req, res) => {
+  const userAgent = req.get('User-Agent') || null;
+  const rawEmail = req.body && typeof req.body.email === 'string' ? req.body.email : null;
   try {
     // Check validation errors
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
+      const invalidFields = errors.array().map((e) => e.path || e.param).filter(Boolean);
+      await recordAuthEvent({
+        eventType: 'register',
+        outcome: 'failure',
+        httpStatus: 400,
+        errorReason: 'validation_error',
+        email: rawEmail,
+        ip: req.ip,
+        userAgent,
+        details: { invalidFields },
+      });
       return res.status(400).json({
         success: false,
         message: '驗證失敗',
@@ -54,6 +114,15 @@ router.post('/register', [
     );
 
     if (existingUser.rows.length > 0) {
+      await recordAuthEvent({
+        eventType: 'register',
+        outcome: 'failure',
+        httpStatus: 409,
+        errorReason: 'email_already_registered',
+        email,
+        ip: req.ip,
+        userAgent,
+      });
       return res.status(409).json({
         success: false,
         message: '此電子郵件已被註冊'
@@ -79,6 +148,16 @@ router.post('/register', [
     );
 
     const user = result.rows[0];
+
+    await recordAuthEvent({
+      eventType: 'register',
+      outcome: 'success',
+      httpStatus: 201,
+      userId: user.id,
+      email: user.email,
+      ip: req.ip,
+      userAgent,
+    });
 
     // Generate token
     const { token, expiresAt } = generateToken(user.id);
@@ -108,6 +187,16 @@ router.post('/register', [
     });
 
   } catch (error) {
+    await recordAuthEvent({
+      eventType: 'register',
+      outcome: 'failure',
+      httpStatus: 500,
+      errorReason: 'server_error',
+      email: rawEmail,
+      ip: req.ip,
+      userAgent,
+      details: { err: error.message },
+    });
     logError('Registration failed', { err: error.message, stack: error.stack });
     res.status(500).json({
       success: false,
@@ -125,10 +214,23 @@ router.post('/login', [
     .notEmpty()
     .withMessage('請輸入密碼')
 ], async (req, res) => {
+  const userAgent = req.get('User-Agent') || null;
+  const rawEmail = req.body && typeof req.body.email === 'string' ? req.body.email : null;
   try {
     // Check validation errors
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
+      const invalidFields = errors.array().map((e) => e.path || e.param).filter(Boolean);
+      await recordAuthEvent({
+        eventType: 'login',
+        outcome: 'failure',
+        httpStatus: 400,
+        errorReason: 'validation_error',
+        email: rawEmail,
+        ip: req.ip,
+        userAgent,
+        details: { invalidFields },
+      });
       return res.status(400).json({
         success: false,
         message: '驗證失敗',
@@ -145,6 +247,15 @@ router.post('/login', [
     );
 
     if (userResult.rows.length === 0) {
+      await recordAuthEvent({
+        eventType: 'login',
+        outcome: 'failure',
+        httpStatus: 401,
+        errorReason: 'user_not_found',
+        email,
+        ip: req.ip,
+        userAgent,
+      });
       return res.status(401).json({
         success: false,
         message: '電子郵件或密碼錯誤'
@@ -156,6 +267,16 @@ router.post('/login', [
     // Verify password
     const isValidPassword = await bcrypt.compare(password, user.password_hash);
     if (!isValidPassword) {
+      await recordAuthEvent({
+        eventType: 'login',
+        outcome: 'failure',
+        httpStatus: 401,
+        errorReason: 'invalid_password',
+        userId: user.id,
+        email,
+        ip: req.ip,
+        userAgent,
+      });
       return res.status(401).json({
         success: false,
         message: '電子郵件或密碼錯誤'
@@ -175,6 +296,16 @@ router.post('/login', [
       [user.id, req.ip || null]
     ).catch((err) => {
       logError('login_events insert failed', { err: err.message });
+    });
+
+    await recordAuthEvent({
+      eventType: 'login',
+      outcome: 'success',
+      httpStatus: 200,
+      userId: user.id,
+      email: user.email,
+      ip: req.ip,
+      userAgent,
     });
 
     // Generate token
@@ -205,6 +336,16 @@ router.post('/login', [
     });
 
   } catch (error) {
+    await recordAuthEvent({
+      eventType: 'login',
+      outcome: 'failure',
+      httpStatus: 500,
+      errorReason: 'server_error',
+      email: rawEmail,
+      ip: req.ip,
+      userAgent,
+      details: { err: error.message },
+    });
     logError('Login failed', { err: error.message, stack: error.stack });
     res.status(500).json({
       success: false,

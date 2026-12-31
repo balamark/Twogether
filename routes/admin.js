@@ -14,6 +14,7 @@ const { logInfo, logError, logWarn } = require('../lib/logger');
 const { optionalAuth, invalidateUserCache } = require('../middleware/auth');
 const featureFlags = require('../lib/featureFlags');
 const { invalidateToneCache: invalidateNudgeToneCache, TONES: BUILTIN_NUDGE_TONES } = require('../lib/intimacyNudgeTones');
+const { getAlertConfig } = require('../services/authAlertService');
 
 const publicRouter = express.Router();
 const adminApiRouter = express.Router();
@@ -91,13 +92,44 @@ publicRouter.post('/track/landing', (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────────────────
-// Public: page-view beacon. Called by usePageTracking on view exit (and via
-// navigator.sendBeacon on tab close). optionalAuth attaches req.user when a
-// JWT is present so the row is attributed to the authenticated user.
+// Public: anonymous auth-modal open beacon. Fired when a logged-out or guest
+// visitor opens the sign-up / login modal so /admin can measure intent-to-auth
+// conversion (landing → modal open → register / login).
 // ──────────────────────────────────────────────────────────────────────────
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+const RL_MAX_AUTH_MODAL = 15;
+const AUTH_MODAL_MODES = new Set(['login', 'register', 'partner', 'forgot']);
+
+publicRouter.post('/track/auth-modal', express.json({ type: '*/*' }), (req, res) => {
+  const ip = req.ip || null;
+  if (rateLimitExceeded('auth-modal', ip, RL_MAX_AUTH_MODAL)) {
+    return res.status(204).end();
+  }
+
+  const body = req.body || {};
+  const mode = AUTH_MODAL_MODES.has(body.mode) ? body.mode : 'login';
+  const sessionId = typeof body.session_id === 'string' && UUID_RE.test(body.session_id)
+    ? body.session_id : null;
+
+  db.query(
+    `INSERT INTO auth_events (event_type, outcome, error_reason, ip, session_id)
+     VALUES ('modal_open', 'attempt', $1, $2, $3)`,
+    [mode, ip, sessionId]
+  ).catch((err) => {
+    logError('auth_events modal_open insert failed', { err: err.message });
+  });
+
+  res.status(204).end();
+});
+
+// ──────────────────────────────────────────────────────────────────────────
+// Public: page-view beacon. Called by usePageTracking on view exit (and via
+// navigator.sendBeacon on tab close). optionalAuth attaches req.user when a
+// JWT is present so the row is attributed to the authenticated user.
+// ──────────────────────────────────────────────────────────────────────────
 
 publicRouter.post('/track/view', express.json({ type: '*/*' }), optionalAuth, (req, res) => {
   const ip = req.ip || null;
@@ -237,7 +269,7 @@ adminApiRouter.get('/funnel', async (req, res) => {
       return res.status(400).json({ error: 'from must be <= to' });
     }
 
-    const [visitsRow, signupsRow, returnedRow] = await Promise.all([
+    const [visitsRow, signupsRow, returnedRow, activationRow, authSummaryRow, authFailuresRow, authDailyRow, authAlert24hRow, authRecentFailuresRow] = await Promise.all([
       db.query(
         `SELECT COUNT(DISTINCT ip)::int AS distinct_ips,
                 COUNT(*)::int            AS total_visits
@@ -272,6 +304,119 @@ adminApiRouter.get('/funnel', async (req, res) => {
            ) t`,
         [from, to]
       ),
+      // Activation for new signups in the window: did they log back in, pair
+      // with a partner, or actually start using the product?
+      db.query(
+        `WITH new_users AS (
+           SELECT id, selected_therapist
+             FROM users
+            WHERE created_at >= $1::date
+              AND created_at <  ($2::date + INTERVAL '1 day')
+         )
+         SELECT
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM login_events le WHERE le.user_id = nu.id
+           ))::int AS logged_in_users,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM couples c
+              WHERE (c.user1_id = nu.id OR c.user2_id = nu.id)
+                AND c.user2_id IS NOT NULL
+           ))::int AS paired_users,
+           COUNT(*) FILTER (WHERE
+             nu.selected_therapist IS NOT NULL
+             OR EXISTS (SELECT 1 FROM login_events le WHERE le.user_id = nu.id)
+             OR EXISTS (SELECT 1 FROM page_views pv WHERE pv.user_id = nu.id)
+             OR EXISTS (SELECT 1 FROM love_moments lm WHERE lm.recorded_by = nu.id)
+             OR EXISTS (
+               SELECT 1 FROM couples c
+                WHERE (c.user1_id = nu.id OR c.user2_id = nu.id)
+                  AND c.user2_id IS NOT NULL
+             )
+           )::int AS active_users
+         FROM new_users nu`,
+        [from, to]
+      ),
+      // Signup & login attempt / success / failure counts from auth_events
+      // (migration 130). Falls back cleanly to zeros if table is not yet migrated.
+      db.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE event_type = 'modal_open')::int AS modal_opens,
+           COUNT(DISTINCT COALESCE(session_id::text, ip)) FILTER (WHERE event_type = 'modal_open')::int AS modal_open_visitors,
+           COUNT(*) FILTER (WHERE event_type = 'register' AND outcome IN ('success', 'failure'))::int AS register_attempts,
+           COUNT(*) FILTER (WHERE event_type = 'register' AND outcome = 'success')::int AS register_successes,
+           COUNT(*) FILTER (WHERE event_type = 'register' AND outcome = 'failure')::int AS register_failures,
+           COUNT(*) FILTER (WHERE event_type = 'login' AND outcome IN ('success', 'failure'))::int AS login_attempts,
+           COUNT(*) FILTER (WHERE event_type = 'login' AND outcome = 'success')::int AS login_successes,
+           COUNT(*) FILTER (WHERE event_type = 'login' AND outcome = 'failure')::int AS login_failures,
+           COUNT(DISTINCT user_id) FILTER (WHERE event_type = 'login' AND outcome = 'success' AND user_id IS NOT NULL)::int AS unique_login_users
+         FROM auth_events
+         WHERE created_at >= $1::date
+           AND created_at < ($2::date + INTERVAL '1 day')`,
+        [from, to]
+      ).catch((err) => {
+        logWarn('auth_events summary query failed', { err: err.message });
+        return { rows: [{}] };
+      }),
+      db.query(
+        `SELECT event_type, COALESCE(error_reason, 'unknown') AS reason, COUNT(*)::int AS count
+           FROM auth_events
+          WHERE outcome = 'failure'
+            AND created_at >= $1::date
+            AND created_at < ($2::date + INTERVAL '1 day')
+          GROUP BY event_type, COALESCE(error_reason, 'unknown')
+          ORDER BY count DESC, event_type ASC`,
+        [from, to]
+      ).catch((err) => {
+        logWarn('auth_events failures query failed', { err: err.message });
+        return { rows: [] };
+      }),
+      db.query(
+        `SELECT
+           (created_at AT TIME ZONE 'UTC')::date AS day,
+           COUNT(*) FILTER (WHERE event_type = 'modal_open')::int AS modal_opens,
+           COUNT(*) FILTER (WHERE event_type = 'register' AND outcome IN ('success', 'failure'))::int AS register_attempts,
+           COUNT(*) FILTER (WHERE event_type = 'register' AND outcome = 'success')::int AS register_successes,
+           COUNT(*) FILTER (WHERE event_type = 'login' AND outcome IN ('success', 'failure'))::int AS login_attempts,
+           COUNT(*) FILTER (WHERE event_type = 'login' AND outcome = 'success')::int AS login_successes
+         FROM auth_events
+         WHERE created_at >= $1::date
+           AND created_at < ($2::date + INTERVAL '1 day')
+         GROUP BY day
+         ORDER BY day DESC`,
+        [from, to]
+      ).catch((err) => {
+        logWarn('auth_events daily query failed', { err: err.message });
+        return { rows: [] };
+      }),
+      // Rolling 24-hour alert rollup for the top-of-dashboard health banner.
+      db.query(
+        `SELECT
+           COUNT(*)::int AS total_failures,
+           COUNT(*) FILTER (WHERE event_type = 'register')::int AS register_failures,
+           COUNT(*) FILTER (WHERE event_type = 'login')::int AS login_failures,
+           COUNT(*) FILTER (WHERE http_status >= 500)::int AS server_errors
+         FROM auth_events
+         WHERE outcome = 'failure'
+           AND created_at >= NOW() - INTERVAL '24 hours'`
+      ).catch((err) => {
+        logWarn('auth_events 24h alert query failed', { err: err.message });
+        return { rows: [{}] };
+      }),
+      // Latest individual register/login failures so admin can inspect who got blocked & why.
+      db.query(
+        `SELECT id, event_type, http_status, COALESCE(error_reason, 'unknown') AS reason,
+                email_masked, ip, alert_sent, created_at
+           FROM auth_events
+          WHERE outcome = 'failure'
+            AND created_at >= $1::date
+            AND created_at < ($2::date + INTERVAL '1 day')
+          ORDER BY created_at DESC
+          LIMIT 25`,
+        [from, to]
+      ).catch((err) => {
+        logWarn('auth_events recent failures query failed', { err: err.message });
+        return { rows: [] };
+      }),
     ]);
 
     const distinctIps = visitsRow.rows[0].distinct_ips || 0;
@@ -279,8 +424,60 @@ adminApiRouter.get('/funnel', async (req, res) => {
     const signups = signupsRow.rows[0].signups || 0;
     const returnedUsers = returnedRow.rows[0].returned_users || 0;
 
+    const act = activationRow.rows[0] || {};
+    const loggedInUsers = act.logged_in_users || 0;
+    const pairedUsers = act.paired_users || 0;
+    const activeUsers = act.active_users || 0;
+
+    const auth = authSummaryRow.rows[0] || {};
+    const modalOpens = auth.modal_opens || 0;
+    const modalOpenVisitors = auth.modal_open_visitors || 0;
+    const registerAttempts = auth.register_attempts || 0;
+    const registerSuccesses = auth.register_successes || 0;
+    const registerFailures = auth.register_failures || 0;
+    const loginAttempts = auth.login_attempts || 0;
+    const loginSuccesses = auth.login_successes || 0;
+    const loginFailures = auth.login_failures || 0;
+    const uniqueLoginUsers = auth.unique_login_users || 0;
+
     const ipToSignupRate = distinctIps > 0 ? signups / distinctIps : null;
     const signupToReturnRate = signups > 0 ? returnedUsers / signups : null;
+    const landingToModalRate = distinctIps > 0 ? modalOpenVisitors / distinctIps : null;
+    const modalToSignupRate = modalOpenVisitors > 0 ? signups / modalOpenVisitors : null;
+    const registerSuccessRate = registerAttempts > 0 ? registerSuccesses / registerAttempts : null;
+    const loginSuccessRate = loginAttempts > 0 ? loginSuccesses / loginAttempts : null;
+    const signupToLoginRate = signups > 0 ? loggedInUsers / signups : null;
+    const signupToActiveRate = signups > 0 ? activeUsers / signups : null;
+    const signupToPairedRate = signups > 0 ? pairedUsers / signups : null;
+
+    const failureReasons = authFailuresRow.rows.map((r) => ({
+      eventType: r.event_type,
+      reason: r.reason,
+      count: r.count,
+    }));
+
+    const daily = authDailyRow.rows.map((r) => ({
+      day: r.day,
+      modalOpens: r.modal_opens || 0,
+      registerAttempts: r.register_attempts || 0,
+      registerSuccesses: r.register_successes || 0,
+      registerSuccessRate: r.register_attempts > 0 ? r.register_successes / r.register_attempts : null,
+      loginAttempts: r.login_attempts || 0,
+      loginSuccesses: r.login_successes || 0,
+      loginSuccessRate: r.login_attempts > 0 ? r.login_successes / r.login_attempts : null,
+    }));
+
+    const alert24h = authAlert24hRow.rows[0] || {};
+    const recentFailures = authRecentFailuresRow.rows.map((r) => ({
+      id: r.id,
+      eventType: r.event_type,
+      httpStatus: r.http_status,
+      reason: r.reason,
+      emailMasked: r.email_masked || null,
+      ip: r.ip || null,
+      alertSent: !!r.alert_sent,
+      createdAt: r.created_at,
+    }));
 
     res.json({
       window: { from, to },
@@ -290,6 +487,53 @@ adminApiRouter.get('/funnel', async (req, res) => {
       returnedUsers,
       ipToSignupRate,
       signupToReturnRate,
+      authConversion: {
+        modalOpens,
+        modalOpenVisitors,
+        register: {
+          attempts: registerAttempts,
+          successes: registerSuccesses,
+          failures: registerFailures,
+          successRate: registerSuccessRate,
+        },
+        login: {
+          attempts: loginAttempts,
+          successes: loginSuccesses,
+          failures: loginFailures,
+          successRate: loginSuccessRate,
+          uniqueUsers: uniqueLoginUsers,
+        },
+        activation: {
+          signups,
+          loggedInUsers,
+          activeUsers,
+          pairedUsers,
+          signupToLoginRate,
+          signupToActiveRate,
+          signupToPairedRate,
+        },
+        rates: {
+          landingToModalRate,
+          modalToSignupRate,
+          registerSuccessRate,
+          loginSuccessRate,
+          signupToLoginRate,
+          signupToActiveRate,
+          signupToPairedRate,
+        },
+        failureReasons,
+        daily,
+        alerts: {
+          last24h: {
+            totalFailures: alert24h.total_failures || 0,
+            registerFailures: alert24h.register_failures || 0,
+            loginFailures: alert24h.login_failures || 0,
+            serverErrors: alert24h.server_errors || 0,
+          },
+          recentFailures,
+          config: getAlertConfig(),
+        },
+      },
     });
   } catch (err) {
     logError('Admin funnel query failed', { err: err.message, stack: err.stack });
@@ -1539,8 +1783,67 @@ const ADMIN_HTML = `<!doctype html>
 
     <!-- Panel: Funnel (default) -->
     <div class="panel active" id="panel-funnel">
+      <div id="authAlertBanner" style="margin-bottom:16px"></div>
       <div class="funnel" id="funnelCards"></div>
       <div class="arrows" id="funnelRates"></div>
+
+      <h1 style="margin-top:24px">註冊與登入轉換率（Auth Conversion）</h1>
+      <p class="sub">監控有興趣的使用者是否能順利註冊、登入並開始使用產品，以及失敗原因分布。</p>
+      <div class="funnel" id="authConversionCards"></div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:28px">
+        <div>
+          <h3 style="margin:0 0 8px;font-weight:500;font-size:14px">註冊／登入失敗原因</h3>
+          <div style="overflow-x:auto">
+            <table id="authFailureTable">
+              <thead>
+                <tr>
+                  <th>流程</th>
+                  <th>失敗原因</th>
+                  <th class="num">次數</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3 style="margin:0 0 8px;font-weight:500;font-size:14px">每日註冊與登入成功率</h3>
+          <div style="overflow-x:auto">
+            <table id="authDailyTable">
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th class="num">開啟視窗</th>
+                  <th class="num">註冊成功／嘗試</th>
+                  <th class="num">註冊率</th>
+                  <th class="num">登入成功／嘗試</th>
+                  <th class="num">登入率</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <h3 style="margin:0 0 8px;font-weight:500;font-size:14px">最近註冊／登入失敗明細 Log（最新 25 筆）</h3>
+      <div style="overflow-x:auto;margin-bottom:28px">
+        <table id="authRecentFailuresTable">
+          <thead>
+            <tr>
+              <th>時間</th>
+              <th>流程</th>
+              <th>HTTP</th>
+              <th>失敗原因</th>
+              <th>帳號（遮罩）</th>
+              <th>IP</th>
+              <th>警示狀態</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
 
       <h1 style="margin-top:24px">最近註冊帳號</h1>
       <p class="sub">依註冊時間倒序。情侶配對狀態、登入天數、互動次數。</p>
@@ -2211,10 +2514,27 @@ const ADMIN_HTML = `<!doctype html>
       });
     });
 
+    const AUTH_REASON_LABELS = {
+      validation_error: '表單驗證失敗（格式／密碼長度不符）',
+      email_already_registered: 'Email 已被註冊（重複註冊）',
+      user_not_found: '帳號不存在（查無此 Email）',
+      invalid_password: '密碼錯誤',
+      server_error: '伺服器內部錯誤（500）',
+      unknown: '其他原因',
+    };
+
     function renderFunnel(f) {
+      const ac = f.authConversion || {};
+      const reg = ac.register || {};
+      const log = ac.login || {};
+      const act = ac.activation || {};
+      const rates = ac.rates || {};
+
       $('funnelCards').innerHTML = [
         ['不重複 IP 進站', f.distinctIps, f.totalVisits + ' 次造訪'],
-        ['本期新註冊帳號', f.signups, ''],
+        ['開啟註冊／登入視窗', ac.modalOpenVisitors ?? 0, (ac.modalOpens ?? 0) + ' 次開啟'],
+        ['本期新註冊帳號', f.signups, (reg.attempts ? '註冊成功率 ' + fmtPct(reg.successRate) : '')],
+        ['新用戶開始使用產品', act.activeUsers ?? 0, '佔新註冊 ' + fmtPct(act.signupToActiveRate) + '（配對 ' + (act.pairedUsers ?? 0) + ' 人）'],
         ['本期新註冊中回訪者', f.returnedUsers, '本期新註冊且至少 2 個不同日期登入'],
       ].map(([label, value, delta]) => (
         '<div class="card"><div class="label">' + label + '</div>' +
@@ -2224,9 +2544,135 @@ const ADMIN_HTML = `<!doctype html>
       )).join('');
 
       $('funnelRates').innerHTML =
+        'IP → 開啟視窗 <span class="rate">' + fmtPct(rates.landingToModalRate) + '</span>' +
+        '<span>·</span>' +
+        '視窗 → 註冊 <span class="rate">' + fmtPct(rates.modalToSignupRate) + '</span>' +
+        '<span>·</span>' +
         'IP → 註冊 <span class="rate">' + fmtPct(f.ipToSignupRate) + '</span>' +
         '<span>·</span>' +
-        '本期新註冊中回訪比例 <span class="rate">' + fmtPct(f.signupToReturnRate) + '</span>';
+        '註冊 → 開始使用 <span class="rate">' + fmtPct(act.signupToActiveRate) + '</span>' +
+        '<span>·</span>' +
+        '註冊 → 伴侶配對 <span class="rate">' + fmtPct(act.signupToPairedRate) + '</span>' +
+        '<span>·</span>' +
+        '註冊 → 回訪 <span class="rate">' + fmtPct(f.signupToReturnRate) + '</span>';
+
+      $('authConversionCards').innerHTML = [
+        [
+          '註冊成功率（Sign-up）',
+          fmtPct(reg.successRate),
+          (reg.successes ?? 0) + ' 成功 / ' + (reg.attempts ?? 0) + ' 次嘗試（' + (reg.failures ?? 0) + ' 失敗）',
+        ],
+        [
+          '登入成功率（Login）',
+          fmtPct(log.successRate),
+          (log.successes ?? 0) + ' 成功 / ' + (log.attempts ?? 0) + ' 次嘗試（' + (log.uniqueUsers ?? 0) + ' 位用戶成功登入）',
+        ],
+        [
+          '新用戶再次登入率',
+          fmtPct(act.signupToLoginRate),
+          (act.loggedInUsers ?? 0) + ' / ' + (f.signups ?? 0) + ' 位新用戶有再次登入紀錄',
+        ],
+        [
+          '新用戶配對轉換率',
+          fmtPct(act.signupToPairedRate),
+          (act.pairedUsers ?? 0) + ' / ' + (f.signups ?? 0) + ' 位新用戶已與伴侶配對',
+        ],
+      ].map(([label, value, delta]) => (
+        '<div class="card"><div class="label">' + label + '</div>' +
+        '<div class="value">' + value + '</div>' +
+        '<div class="delta">' + delta + '</div>' +
+        '</div>'
+      )).join('');
+
+      const failureBody = document.querySelector('#authFailureTable tbody');
+      const failures = ac.failureReasons || [];
+      if (failures.length === 0) {
+        failureBody.innerHTML = '<tr><td colspan="3" class="muted">此區間沒有註冊或登入失敗紀錄</td></tr>';
+      } else {
+        failureBody.innerHTML = failures.map((item) => {
+          const flowLabel = item.eventType === 'register' ? '註冊' : item.eventType === 'login' ? '登入' : esc(item.eventType);
+          const reasonLabel = AUTH_REASON_LABELS[item.reason] || esc(item.reason);
+          return '<tr>' +
+            '<td><span class="badge no">' + flowLabel + '</span></td>' +
+            '<td>' + reasonLabel + '</td>' +
+            '<td class="num">' + item.count + '</td>' +
+            '</tr>';
+        }).join('');
+      }
+
+      const dailyBody = document.querySelector('#authDailyTable tbody');
+      const dailyRows = ac.daily || [];
+      if (dailyRows.length === 0) {
+        dailyBody.innerHTML = '<tr><td colspan="6" class="muted">此區間尚無註冊或登入事件</td></tr>';
+      } else {
+        dailyBody.innerHTML = dailyRows.map((d) => {
+          const dayStr = String(d.day || '').slice(0, 10);
+          return '<tr>' +
+            '<td>' + esc(dayStr) + '</td>' +
+            '<td class="num">' + (d.modalOpens ?? 0) + '</td>' +
+            '<td class="num">' + (d.registerSuccesses ?? 0) + ' / ' + (d.registerAttempts ?? 0) + '</td>' +
+            '<td class="num">' + fmtPct(d.registerSuccessRate) + '</td>' +
+            '<td class="num">' + (d.loginSuccesses ?? 0) + ' / ' + (d.loginAttempts ?? 0) + '</td>' +
+            '<td class="num">' + fmtPct(d.loginSuccessRate) + '</td>' +
+            '</tr>';
+        }).join('');
+      }
+
+      const alerts = ac.alerts || {};
+      const last24h = alerts.last24h || {};
+      const cfg = alerts.config || {};
+      const total24 = last24h.totalFailures || 0;
+      const reg24 = last24h.registerFailures || 0;
+      const login24 = last24h.loginFailures || 0;
+      const err500 = last24h.serverErrors || 0;
+
+      const emailChannelStatus = cfg.emailAlertEnabled
+        ? '即時 Email 警示已啟用（冷卻 ' + (cfg.cooldownSeconds ?? 300) + ' 秒）'
+        : '即時 Email 警示未設定 ADMIN_ALERT_EMAIL／SMTP（Cloud Logging 警示仍持續寫入）';
+
+      const bannerEl = $('authAlertBanner');
+      if (err500 > 0) {
+        bannerEl.innerHTML =
+          '<div style="background:#fdeceb;border:1px solid #d9827b;color:#7a2722;border-radius:10px;padding:12px 16px;font-size:13px">' +
+          '<strong>🚨 嚴重警示（過去 24 小時）：</strong>偵測到 <strong>' + err500 + ' 次系統 5xx 錯誤</strong>（註冊失敗 ' + reg24 + ' 次、登入失敗 ' + login24 + ' 次，共 ' + total24 + ' 次）。' +
+          '<div style="margin-top:4px;font-size:12px;opacity:.85">' + esc(emailChannelStatus) + ' · GCP Policy: ' + esc(cfg.gcpPolicyFile || 'monitoring/policies/auth-failures.json') + '</div>' +
+          '</div>';
+      } else if (total24 > 0) {
+        bannerEl.innerHTML =
+          '<div style="background:#fef6e7;border:1px solid #e6c281;color:#6b4c14;border-radius:10px;padding:12px 16px;font-size:13px">' +
+          '<strong>⚠️ 註冊／登入失敗監控（過去 24 小時）：</strong>共 <strong>' + total24 + ' 次失敗</strong>（註冊失敗 ' + reg24 + ' 次、登入失敗 ' + login24 + ' 次），請確認下方明細避免流失潛在用戶。' +
+          '<div style="margin-top:4px;font-size:12px;opacity:.85">' + esc(emailChannelStatus) + ' · GCP Policy: ' + esc(cfg.gcpPolicyFile || 'monitoring/policies/auth-failures.json') + '</div>' +
+          '</div>';
+      } else {
+        bannerEl.innerHTML =
+          '<div style="background:#e7f3eb;border:1px solid #b5d8c0;color:#2c6a3e;border-radius:10px;padding:12px 16px;font-size:13px">' +
+          '<strong>✓ 註冊／登入健康（過去 24 小時）：</strong>目前沒有註冊或登入失敗事件。' +
+          '<div style="margin-top:4px;font-size:12px;opacity:.85">' + esc(emailChannelStatus) + '</div>' +
+          '</div>';
+      }
+
+      const recentBody = document.querySelector('#authRecentFailuresTable tbody');
+      const recentRows = alerts.recentFailures || [];
+      if (recentRows.length === 0) {
+        recentBody.innerHTML = '<tr><td colspan="7" class="muted">此區間尚無註冊或登入失敗明細</td></tr>';
+      } else {
+        recentBody.innerHTML = recentRows.map((item) => {
+          const flowLabel = item.eventType === 'register' ? '註冊' : item.eventType === 'login' ? '登入' : esc(item.eventType);
+          const reasonLabel = AUTH_REASON_LABELS[item.reason] || esc(item.reason);
+          const alertBadge = item.alertSent
+            ? '<span class="badge yes">已寄送警示</span>'
+            : '<span class="badge no">已記錄 Log</span>';
+          return '<tr>' +
+            '<td>' + fmtDate(item.createdAt) + '</td>' +
+            '<td><span class="badge no">' + flowLabel + '</span></td>' +
+            '<td>' + (item.httpStatus ?? '—') + '</td>' +
+            '<td>' + reasonLabel + '</td>' +
+            '<td>' + esc(item.emailMasked || '—') + '</td>' +
+            '<td>' + esc(item.ip || '—') + '</td>' +
+            '<td>' + alertBadge + '</td>' +
+            '</tr>';
+        }).join('');
+      }
     }
 
     function renderUsers(rows) {

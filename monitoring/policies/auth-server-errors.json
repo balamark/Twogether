@@ -1,0 +1,26 @@
+{
+  "displayName": "Twogether: critical sign-up or login 5xx server error",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "A 5xx server error occurred during user sign-up or login on Twogether — interested users are actively unable to create accounts or sign in.\n\n- Flow: `${log.extracted_label.event_type}`\n- HTTP status: `${log.extracted_label.http_status}`\n\nImmediately inspect Cloud Logging (`jsonPayload.authAlert=true AND jsonPayload.httpStatus>=500`) and database health (Supabase / App Engine). Re-run or edit this policy with `scripts/setup-monitoring.sh`."
+  },
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "Sign-up or login 5xx failure logged",
+      "conditionMatchedLog": {
+        "filter": "jsonPayload.authAlert=true AND jsonPayload.httpStatus>=500",
+        "labelExtractors": {
+          "event_type": "EXTRACT(jsonPayload.eventType)",
+          "http_status": "EXTRACT(jsonPayload.httpStatus)"
+        }
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": { "period": "300s" },
+    "autoClose": "1800s"
+  },
+  "notificationChannels": ["__CHANNEL__"],
+  "severity": "CRITICAL"
+}
